@@ -1,0 +1,228 @@
+-- Pathway. Copyright (C) 2026 the Pathway authors. Free software under the GNU GPL, version 3 or (at your option)
+-- any later version; no warranty. See LICENSE.
+-- Pathway: gear upgrades, bag hints, profession routes and money cooldowns, worked out in game
+-- (spec/PW-capability-map.md). Core: saved data, small helpers, slash commands. Every game call is guarded.
+local _, NS = ...
+local PW = {}
+NS.PW = PW
+_G.Pathway = PW
+
+function PW:Print(msg) DEFAULT_CHAT_FRAME:AddMessage("|cff6fbf73Pathway:|r " .. tostring(msg)) end
+
+function PW.call(fn, ...)
+  if type(fn) ~= "function" then return nil end
+  local ok, a, b, c, d, e, f, g, h, i, j, k, l, m = pcall(fn, ...)
+  if ok then return a, b, c, d, e, f, g, h, i, j, k, l, m end
+end
+
+-- money as "1g 23s 45c" (plain text, so it also works in tests and tooltips)
+function PW.coins(c)
+  c = math.floor((c or 0) + 0.5)
+  local g, s, cp = math.floor(c / 10000), math.floor(c / 100) % 100, c % 100
+  if g > 0 then return ("%dg %02ds"):format(g, s) end
+  if s > 0 then return ("%ds %02dc"):format(s, cp) end
+  return cp .. "c"
+end
+
+function PW.ago(t)
+  if not t then return "never" end
+  local d = time() - t
+  if d < 90 then return "just now" end
+  if d < 5400 then return math.floor(d / 60 + 0.5) .. " min ago" end
+  if d < 129600 then return math.floor(d / 3600 + 0.5) .. " h ago" end
+  return math.floor(d / 86400 + 0.5) .. " days ago"
+end
+
+-- which Auction House the prices belong to: your realm and faction
+function PW.houseKey()
+  local realm = PW.call(GetRealmName) or "?"
+  local faction = PW.call(UnitFactionGroup, "player") or "?"
+  return realm .. "-" .. faction
+end
+
+-- the latest scan for this character's Auction House, or nil
+function PW:Scan()
+  local db = PathwayDB
+  return db and db.scans and db.scans[PW.houseKey()]
+end
+
+-- listeners: modules ask to hear about events through one frame
+local frame = CreateFrame("Frame")
+local handlers = {}
+function PW:On(event, fn)
+  handlers[event] = handlers[event] or {}
+  table.insert(handlers[event], fn)
+  pcall(frame.RegisterEvent, frame, event)
+end
+frame:SetScript("OnEvent", function(_, event, ...)
+  for _, fn in ipairs(handlers[event] or {}) do
+    local ok, err = pcall(fn, ...)
+    if not ok then PW:Print("error (" .. event .. "): " .. tostring(err)) end
+  end
+end)
+
+PW:On("ADDON_LOADED", function(name)
+  if name ~= "Pathway" then return end
+  PathwayDB = PathwayDB or {}
+  PathwayDB.scans = PathwayDB.scans or {}
+end)
+
+-- a time budget for background jobs: call the returned function often; it pauses the job until the next frame
+-- once this frame has used BUDGET_MS, so the game never stutters however much work there is
+local BUDGET_MS = 5
+function PW.Budget()
+  local clock = debugprofilestop or function() return GetTime() * 1000 end
+  local start, n = clock(), 0
+  return function()
+    -- the clock is read on every call (cheap): with a check only every 25 items, 25 slow ones (vendor and quest
+    -- sources read QuestieDB) ran far past the budget and the game stuttered (2026-12-04)
+    n = n + 1
+    if clock() - start > BUDGET_MS then
+      coroutine.yield()
+      start = clock()
+    end
+  end
+end
+
+-- a coroutine stepped a little each frame, so long jobs (reading 400,000 auctions, scoring thousands of items)
+-- never freeze the game. onFail runs if the job hits an error, so its owner can reset (it would otherwise stay
+-- "working" until a /reload)
+function PW.Background(fn, onDone, onFail)
+  local co = coroutine.create(fn)
+  local runner = CreateFrame("Frame")
+  runner:SetScript("OnUpdate", function(self)
+    PW.frames = (PW.frames or 0) + 1
+    local ok, err = coroutine.resume(co)
+    if not ok then
+      self:SetScript("OnUpdate", nil)
+      PW:Print("error: " .. tostring(err))
+      if onFail then pcall(onFail, err) end
+    elseif coroutine.status(co) == "dead" then
+      self:SetScript("OnUpdate", nil)
+      if onDone then onDone() end
+    end
+  end)
+  return runner
+end
+
+SLASH_PATHWAY1 = "/pw"
+SLASH_PATHWAY2 = "/pathway"
+SlashCmdList.PATHWAY = function(msg)
+  msg = (msg or ""):lower():match("^%s*(.-)%s*$")
+  if msg == "scan" then
+    PW:StartScan()
+  elseif msg == "talents" then
+    local _, class = PW.call(UnitClass, "player")
+    for _, t in ipairs(PW.Talents()) do PW:Print(("talents: %s %d points%s"):format(t.name, t.points, t.spec and " (specialisation)" or "")) end
+    local b, why = PW:SuggestBuild(class)
+    PW:Print("suggested build: " .. (b and b.name or "none") .. " (" .. tostring(why) .. ")"
+      .. "; Careful Aim: " .. (PW.HasTalent("Careful Aim") and "yes" or "no"))
+    PathwayDB.talentReport = { at = time(), lines = PW.TalentReport() }
+    PW:Print("talent details saved; /reload so Claude can read them.")
+  elseif msg == "builds" or msg == "settings" then
+    PW:Toggle(1)
+  elseif msg == "window" or msg == "list" then
+    PW:Toggle(1)
+  elseif msg == "refresh" then
+    PW:Print("looking for upgrades again (vendor and quest items may take about 20 seconds to load).")
+    PW.RetryItems()
+    PW:Recompute(true)
+  elseif msg == "mem" then
+    -- Pathway's memory after a full clean-up (a short pause), and how many items it keeps details for
+    collectgarbage("collect")
+    PW.call((C_AddOns and C_AddOns.UpdateAddOnMemoryUsage) or UpdateAddOnMemoryUsage)
+    local kb = PW.call((C_AddOns and C_AddOns.GetAddOnMemoryUsage) or GetAddOnMemoryUsage, "Pathway") or 0
+    local n = 0
+    for _ in pairs(PathwayDB.itemCache and PathwayDB.itemCache.items or {}) do n = n + 1 end
+    local tab = (PW.tabFrames or 0) > 0 and {
+      frames = PW.tabFrames, avgMs = (PW.tabMs or 0) / PW.tabFrames, worstMs = PW.tabWorstMs or 0,
+      statRuns = PW.tabStatsRuns or 0, statAvgMs = (PW.tabStatsRuns or 0) > 0 and (PW.tabStatsMs / PW.tabStatsRuns) or 0 } or nil
+    PathwayDB.memReport = { at = time(), kb = math.floor(kb), items = n, tab = tab }
+    PW:Print(("memory: %.1f MB, details of %d items. /reload to save this."):format(kb / 1024, n))
+    if tab then
+      PW:Print(("Upgrades tab while open: %d frames, %.3f ms a frame on average (worst %.2f ms); stat display %d times, %.2f ms each"):format(
+        tab.frames, tab.avgMs, tab.worstMs, tab.statRuns, tab.statAvgMs))
+    end
+  elseif msg == "bench" then
+    -- reads the same items several ways (a short pause in game is expected)
+    local b = PW.Bench(200)
+    PW:Print(("bench: %d items, each way 3 times (ms; kB of garbage):"):format(b.n))
+    for _, w in ipairs(b.ways) do
+      PW:Print(("  %s: %s ms; %s kB"):format(w.name, table.concat(w.ms, " / "), table.concat(w.kb, " / ")))
+    end
+    PW:Print(("  same text both tooltip ways: %d, different: %d. Pathway uses %d kB. /reload to save this."):format(
+      b.same, b.differ, b.memKB or 0))
+  elseif msg == "world" then
+    -- vendor and quest upgrades: what QuestieDB gave and how many got through each step (last time worked out)
+    local w = PW.result and PW.result.world or (PathwayDB.lastRecompute or {}).world
+    local I = rawget(_G, "ItemDB")
+    PW:Print(("QuestieDB: %s (ItemDB %s, NpcDB %s, QuestDB %s)"):format(PW.World.Available() and "found" or "not found",
+      type(I), type(rawget(_G, "NpcDB")), type(rawget(_G, "QuestDB"))))
+    if I and type(I.Get) == "function" then
+      local ok, v = pcall(I.Get, 2589, "name")
+      PW:Print("ItemDB test (2589 Linen Cloth): " .. tostring(ok) .. " " .. tostring(v))
+    end
+    if w then
+      PW:Print(("vendor/quest gear: %d known, %d near your level, %d you can wear, %d with a vendor or quest you can use, %d not loaded yet, %d never loaded, %d fit your build, %d offered"):format(
+        w.index or 0, w.level or 0, w.usable or 0, w.source or 0, w.notLoaded or 0, w.gaveUp or 0, w.wearable or 0, w.offered or 0))
+      PW:Print("race mask " .. tostring(w.race) .. ", faction " .. tostring(w.faction)
+        .. ((w.gaveUp or 0) > 0 and (", of the never loaded the server said " .. (w.unknown or 0) .. " don't exist, "
+          .. (w.silent or 0) .. " got no answer" .. (w.silentIds and (" (e.g. " .. table.concat(w.silentIds, ", ") .. ")") or "")) or ""))
+      PW:Print(("upgrade searches this session: %d"):format(PW.recomputes or 0))
+      -- how long the last searches took, part by part (2026-12-04: measuring the lag of a search)
+      for i, p in ipairs(PathwayDB.perfLog or {}) do
+        local parts = {}
+        for _, ph in ipairs(p.phases or {}) do
+          parts[#parts + 1] = ("%s %dms/%dfr/%dkB"):format(ph.name, ph.ms, ph.frames, ph.kb)
+        end
+        PW:Print(("search %d (%s): %s; %d AH + %d vendor/quest items still loading, %d items read"):format(i,
+          p.first and "first this session" or "again", table.concat(parts, ", "), p.ahWaiting or 0, p.worldWaiting or 0, p.reads or 0))
+      end
+      local ld = PW.itemLoader
+      if ld and ld.asked > 0 then
+        PW:Print(("item loading: %d asked, %d loaded, %d not loadable, %s"):format(ld.asked, ld.loaded,
+          (function() local n = 0 for _ in pairs(ld.failed) do n = n + 1 end return n end)(),
+          ld.running and ("still going (round " .. (ld.rounds + 1) .. ")") or ("done after " .. ld.rounds .. " rounds")))
+      end
+      local best = PW.result and PW.result.worldBest
+      if best and #best > 0 then
+        PW:Print("best vendor/quest upgrade per slot:")
+        for _, b in ipairs(best) do
+          PW:Print(("  %s, %s: %s +%s (%s)%s"):format(b.set or "?", PW.SLOT_NAMES[b.group] or b.group, b.name, tostring(b.gain), b.where,
+            (b.req or 0) > (PW.result.level or 0) and (" lvl " .. b.req) or ""))
+        end
+      elseif best then
+        PW:Print("no vendor or quest item beats what you wear.")
+      end
+    else
+      PW:Print("not worked out yet: open the Upgrades tab first.")
+    end
+  elseif msg == "shop" or msg == "shopping" then
+    if PW:AtAH() then PW.Shop.Toggle() else PW:Print(("your shopping list has %d item%s; it opens beside the Auction House."):format(#PW.Shop.List(), #PW.Shop.List() == 1 and "" or "s")) end
+  elseif msg == "frames" then
+    PW:DescribeFrames()
+  elseif msg == "prof" or msg == "professions" then
+    PW:ShowProfessions()
+  elseif msg == "banner" then
+    -- how the last section banner was drawn (for fixing its look)
+    local r = PW.W.bannerReport or {}
+    PathwayDB.bannerReport = r
+    PW:Print(("banner: art %s, file %s, coords %s %s %s %s, end %s, height %s, box %s. /reload to save it for Claude."):format(
+      tostring(r.art), tostring(r.file), tostring(r.L), tostring(r.R), tostring(r.T), tostring(r.B), tostring(r.cap),
+      tostring(r.height), tostring(r.room)))
+  elseif msg == "profart" then
+    -- what the professions page copied from the game's own profession page (for fixing its look)
+    if PW.EnsureProfessionsTab then PW.EnsureProfessionsTab() end
+    pcall(PW.ThemeProfessions)
+    PathwayDB.profArt = PW.profArt or { none = "open a profession window first" }
+    local a = PW.profArt or {}
+    PW:Print(("profession art: list %s, page %s, border %s. /reload to save it for Claude."):format(
+      a.list and (a.list.atlas or tostring(a.list.file)) or "none", a.form and (a.form.atlas or tostring(a.form.file)) or "none",
+      tostring(a.layout or "none")))
+  elseif msg == "help" then
+    PW:Print("/pw: upgrades on your Character window. /pw settings: choose your builds. /pw prof: professions (the Pathway tab in the profession window). /pw window: the settings and professions window. /pw scan: scan the Auction House (stand at it). /pw shop: the shopping list (at the AH). /pw refresh: look for upgrades again now. /pw world: vendor and quest item report. /pw talents, /pw frames: what it reads.")
+  else
+    PW:OpenCharacterTab()
+  end
+end
+
