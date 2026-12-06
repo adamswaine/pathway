@@ -197,6 +197,10 @@ function W.menu(anchor, items)
         edgeFile = "Interface\Tooltips\UI-Tooltip-Border", edgeSize = 16, insets = { left = 4, right = 4, top = 4, bottom = 4 } })
       if menu.SetBackdropColor then menu:SetBackdropColor(0, 0, 0, 0.92) end
     end
+    -- a solid backing under the border (user 2026-12-06: the tooltip template's own was see-through, the page read through it)
+    menu.solid = menu:CreateTexture(nil, "BACKGROUND", nil, -8)
+    menu.solid:SetPoint("TOPLEFT", 3, -3); menu.solid:SetPoint("BOTTOMRIGHT", -3, 3)
+    menu.solid:SetColorTexture(0.04, 0.035, 0.03, 0.97)
     menu:SetFrameStrata("DIALOG")
     menu:EnableMouse(true)
     menu.rows = {}
@@ -246,7 +250,13 @@ function W.menu(anchor, items)
   for i = #items + 1, #menu.rows do menu.rows[i]:Hide() end
   menu.anchor = anchor
   menu:SetSize(math.max(w + 12, anchor:GetWidth() or 0), 12 + #items * 20)
-  menu:ClearAllPoints(); menu:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -2)
+  -- opens towards the middle of the screen (user 2026-12-06: Settings, on the left of the window, ran off the screen's edge)
+  local cx = anchor.GetCenter and anchor:GetCenter()
+  local sw = UIParent and UIParent.GetWidth and UIParent:GetWidth()
+  local onLeft = cx and sw and cx < sw / 2
+  menu:ClearAllPoints()
+  if onLeft then menu:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2)
+  else menu:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -2) end
   menu:Show()
   return menu
 end
