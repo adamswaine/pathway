@@ -11,9 +11,15 @@ An in-game advisor for **World of Warcraft: Forever**: gear upgrades for your bu
 
 ## Install
 
-Copy this folder into `World of Warcraft/_forever_/Interface/AddOns/Pathway`, then `/reload` (or restart the game the first time).
+With the game closed, paste this into PowerShell (it downloads the latest version into your AddOns folder; change the path first if WoW is installed somewhere else). Run it again to update; your settings and scans are kept.
 
-Optional, read in game when installed: [QuestieDB](https://github.com/Questie/QuestieDB) (vendors, quests, drops, trainers), [ForeverCore](https://github.com/cjber/forever-core) (the profession window tab), Auctionator (its scans).
+```powershell
+$a = "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns"; $t = Join-Path $env:TEMP "pathway-install"; Remove-Item $t -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $t | Out-Null; Invoke-WebRequest "https://github.com/adamswaine/pathway/archive/refs/heads/main.zip" -OutFile "$t\p.zip"; Expand-Archive "$t\p.zip" $t; Remove-Item "$a\Pathway" -Recurse -Force -ErrorAction SilentlyContinue; Copy-Item "$t\pathway-main" "$a\Pathway" -Recurse; Remove-Item $t -Recurse -Force; "Pathway installed in $a\Pathway"
+```
+
+Or by hand: download the ZIP (Code > Download ZIP), and put its folder in `World of Warcraft/_forever_/Interface/AddOns/`, renamed to `Pathway`.
+
+Optional, read in game when installed: [QuestieDB](https://github.com/Questie/QuestieDB) (quest rewards on the Upgrades tab), [ForeverCore](https://github.com/cjber/forever-core) (the profession window tab), Auctionator (its scans).
 
 ## Commands
 
@@ -21,7 +27,7 @@ Optional, read in game when installed: [QuestieDB](https://github.com/Questie/Qu
 
 ## Data
 
-Recipe and gathering data comes from Wowhead's WoW Forever recipe lists and profession guides. QuestieDB is only read while the game runs; none of its data is copied into Pathway.
+Data from ForeverDB.net (https://foreverdb.net): trainers, recipe and rank prices, pattern vendors and quests, gathering zones, dungeon loot. Recipe, zone and pattern details also come from Wowhead's WoW Forever pages. QuestieDB is only read while the game runs; none of its data is copied into Pathway.
 
 ## Licence
 

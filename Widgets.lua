@@ -25,6 +25,7 @@ end
 local SMALLER = { GameFontHighlight = "GameFontHighlightSmall", GameFontHighlightSmall = "GameFontHighlightExtraSmall",
   GameFontNormal = "GameFontNormalSmall", GameFontNormalSmall = "GameFontNormalTiny", GameFontNormalLarge = "GameFontNormal",
   GameFontDisableSmall = "GameFontDisableTiny" }
+W.SMALLER = SMALLER   -- (pages add their own fonts' smaller sizes)
 function W.text(parent, fontObject, justify)
   local fs = parent:CreateFontString(nil, "OVERLAY", fontObject or "GameFontHighlight")
   fs:SetJustifyH(justify or "LEFT")
@@ -49,11 +50,20 @@ function W.setFit(fs, s)
   return (measure(fs) or 0) <= w + 0.5   -- false: still too long, even two sizes smaller
 end
 
--- money with the game's coin icons (plain text where the game can't draw them)
+-- money with the game's coin icons (user 2026-12-06: "g s c" letters didn't match the game's own pages; this client
+-- has no GetCoinTextureString, so the icons are put in here: the textures the game's money frames use). Like PW.coins:
+-- gold and silver when there's gold, silver and copper below that.
+local GOLD, SILVER, COPPER = "|TInterface\\MoneyFrame\\UI-GoldIcon:0:0:2:0|t", "|TInterface\\MoneyFrame\\UI-SilverIcon:0:0:2:0|t",
+  "|TInterface\\MoneyFrame\\UI-CopperIcon:0:0:2:0|t"
 function W.money(c)
   if not c then return "?" end
-  local s = call(GetCoinTextureString, math.floor(math.abs(c)))
-  return (c < 0 and "-" or "") .. (s or PW.coins(math.abs(c)))
+  local a = math.floor(math.abs(c) + 0.5)
+  local g, sv, cp = math.floor(a / 10000), math.floor(a / 100) % 100, a % 100
+  local s
+  if g > 0 then s = g .. GOLD .. (sv > 0 and (" " .. sv .. SILVER) or "")   -- (no zero parts, as the game shows money)
+  elseif sv > 0 then s = sv .. SILVER .. (cp > 0 and (" " .. cp .. COPPER) or "")
+  else s = cp .. COPPER end
+  return (c < 0 and a > 0 and "-" or "") .. s
 end
 
 function W.qualityHex(q)
@@ -144,7 +154,7 @@ function W.setArrows(f, n, now)
   f:SetWidth(math.max(1, (n or 0) * ((f.tex[1] and f.tex[1]:GetWidth() or 10) - 2) + 2))
 end
 -- tooltip lines for an upgrade: its tier, its share of your gear, and the stats it changes against what you wear
-function W.tierLines(u, set, worn)
+function W.tierLines(u, set, worn, where)
   local t = W.tier(u)
   local out = { { t.label, (u.pct and ("+" .. u.pct .. "%") or "") } }
   out[#out + 1] = "Makes your " .. (set and set.title or "build") .. " gear about " .. (u.pct or 0) .. "% better."
@@ -160,7 +170,8 @@ function W.tierLines(u, set, worn)
       parts[#parts + 1] = (d > 0 and "+" or "") .. (math.floor(d * 10 + 0.5) / 10) .. " " .. name
     end
   end
-  if #parts > 0 then out[#out + 1] = table.concat(parts, ", ") .. (worn and " compared with what you wear." or ".") end
+  if #parts > 0 then out[#out + 1] = table.concat(parts, ", ") .. (worn and (" compared with " .. ((where == nil or where == "worn") and "what you wear"
+    or ("your " .. (worn.name or "item") .. (where == "bank" and " in your bank" or " in your bags"))) .. ".") or ".") end
   out[#out + 1] = "Big: 5% or more. Good: 2-5%. Small: under 2%."
   return out
 end
@@ -171,6 +182,69 @@ function W.button(parent, w, h, label)
   b:SetSize(w, h or 22)
   b:SetText(label or "")
   return b
+end
+
+-- a small dropdown list under a button, in the game's tooltip look (user 2026-12-06: Sell price options). items:
+-- { text, checked, tip, onClick }. One at a time; closes on a choice, on clicking its button again, on a click anywhere
+-- else, or when its button hides.
+local menu
+function W.menu(anchor, items)
+  if menu and menu:IsShown() and menu.anchor == anchor then menu:Hide() return end
+  if not menu then
+    menu = W.tryCreate("Frame", nil, UIParent, { "TooltipBackdropTemplate", "BackdropTemplate" })
+    if menu.SetBackdrop and not menu.NineSlice then
+      pcall(menu.SetBackdrop, menu, { bgFile = "Interface\Tooltips\UI-Tooltip-Background",
+        edgeFile = "Interface\Tooltips\UI-Tooltip-Border", edgeSize = 16, insets = { left = 4, right = 4, top = 4, bottom = 4 } })
+      if menu.SetBackdropColor then menu:SetBackdropColor(0, 0, 0, 0.92) end
+    end
+    menu:SetFrameStrata("DIALOG")
+    menu:EnableMouse(true)
+    menu.rows = {}
+    menu:Hide()
+    pcall(menu.RegisterEvent, menu, "GLOBAL_MOUSE_DOWN")
+    menu:SetScript("OnEvent", function(self)
+      if self:IsShown() and not (self:IsMouseOver() or (self.anchor and self.anchor:IsMouseOver())) then self:Hide() end
+    end)
+    menu:SetScript("OnUpdate", function(self) if self.anchor and not self.anchor:IsVisible() then self:Hide() end end)
+  end
+  local w = 0
+  for i, it in ipairs(items) do
+    local r = menu.rows[i]
+    if not r then
+      r = CreateFrame("Button", nil, menu)
+      r:SetHeight(20)
+      r.check = r:CreateTexture(nil, "ARTWORK"); r.check:SetSize(16, 16); r.check:SetPoint("LEFT", 6, 0)
+      r.check:SetTexture("Interface\Buttons\UI-CheckBox-Check")
+      r.text = W.text(r, "GameFontHighlight"); r.text:SetPoint("LEFT", 26, 0)
+      r.hl = r:CreateTexture(nil, "HIGHLIGHT"); r.hl:SetAllPoints(); r.hl:SetColorTexture(1, 0.82, 0, 0.15)
+      r:SetScript("OnClick", function(self)
+        menu:Hide()
+        if self.item and self.item.onClick then self.item.onClick() end
+      end)
+      r:SetScript("OnEnter", function(self)
+        if self.item and self.item.tip and GameTooltip then
+          GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+          GameTooltip:AddLine(self.item.text, 1, 0.82, 0)
+          GameTooltip:AddLine(self.item.tip, 1, 1, 1, true)
+          GameTooltip:Show()
+        end
+      end)
+      r:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+      menu.rows[i] = r
+    end
+    r.item = it
+    r.text:SetText(it.text)
+    r.check:SetShown(it.checked == true)
+    r:ClearAllPoints(); r:SetPoint("TOPLEFT", 6, -6 - (i - 1) * 20); r:SetPoint("RIGHT", menu, "RIGHT", -6, 0)
+    r:Show()
+    w = math.max(w, (r.text.GetStringWidth and r.text:GetStringWidth() or 150) + 40)
+  end
+  for i = #items + 1, #menu.rows do menu.rows[i]:Hide() end
+  menu.anchor = anchor
+  menu:SetSize(math.max(w + 12, anchor:GetWidth() or 0), 12 + #items * 20)
+  menu:ClearAllPoints(); menu:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -2)
+  menu:Show()
+  return menu
 end
 
 -- the game's tab button (as on its windows' top tabs); select with W.selectTab
@@ -337,6 +411,23 @@ end
 -- how fresh the prices are (2026-12-04: so it's clear when to scan again). Under 3 hours: grey; under a day: yellow;
 -- older: orange with "scan again". Returns the short text, and tooltip lines.
 W.FRESH_HOURS, W.STALE_HOURS = 3, 24
+-- how old Pathway's copy of your bank is: the game only shows an addon the bank while it's open (user 2026-12-05)
+W.BANK_STALE_DAYS = 7
+function W.bankFreshness()
+  local cd = PW:CharData()
+  local at = cd.bankAt
+  if not at then
+    return W.WARN .. "Bank not seen yet|r", { "Your bank", "Open your bank once so the gear in it counts: Pathway can only "
+      .. "see your bank while it's open, and remembers it after." }
+  end
+  local stale = (time() - at) / 86400 >= W.BANK_STALE_DAYS
+  local n = #(cd.bankGear or {})
+  return (stale and "|cffff8020" or W.GREY) .. "Bank " .. PW.ago(at) .. "|r",
+    { "Your bank", { "Seen", PW.ago(at) }, { "Gear in it", tostring(n) },
+      "Upgrades count the best gear you own, your bank as it was when you last opened it. Moved gear in or out since? "
+      .. "Open the bank again to update it." }
+end
+
 function W.priceFreshness()
   local at, source = PW:PriceAge()
   if not at then

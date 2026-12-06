@@ -42,7 +42,7 @@ function P.Mark(u)
   if not (s and s.map and s.x) then return false end
   local p = { map = s.map, x = s.x, y = s.y, kind = s.kind, item = u.d and u.d.name, icon = u.d and u.d.icon,
     id = u.id or tonumber(tostring(u.key):match("^(%d+)")), who = s.kind == "quest" and s.giver or s.name, quest = s.kind == "quest" and s.name or nil,
-    zone = s.zone, dungeon = s.dungeon }
+    zone = s.zone, dungeon = s.dungeon, fdb = s.fdb or nil }
   pins()[tostring(u.key)] = p
   local what = (p.kind == "vendor" and "Vendor") or (p.kind == "drop" and (p.dungeon and (p.dungeon .. " entrance (" .. (p.who or "?") .. ")") or "Where it drops")) or "Quest giver"
   PW:Print(("%s marked on your map with a green diamond: %s%s. Click the diamond for an arrow on screen."):format(what,
@@ -170,6 +170,7 @@ local function pinFrame(i, parent)
     if p.kind == "vendor" then GameTooltip:AddLine("Sold by " .. (p.who or "a vendor"), 1, 1, 1, true)
     elseif p.kind == "drop" then GameTooltip:AddLine("Dropped by " .. (p.who or "a creature") .. (p.dungeon and (" in " .. p.dungeon .. " (entrance)") or ""), 1, 1, 1, true)
     else GameTooltip:AddLine("Reward from " .. (p.quest or "a quest") .. (p.who and (", given by " .. p.who) or ""), 1, 1, 1, true) end
+    if p.fdb then GameTooltip:AddLine("Data from ForeverDB.net (https://foreverdb.net)", .6, .6, .6, true) end   -- its terms
     GameTooltip:AddLine("Click: an arrow on screen points here.  Right-click: take the pin off.", .7, .7, .7, true)
     GameTooltip:Show()
   end)

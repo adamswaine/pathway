@@ -29,6 +29,16 @@ local resetBtn, stripBtns = nil, {}
 local stripButton
 PW.charSel = nil
 PW.preview = {}   -- slot -> { d, price, key }: items tried on (not really equipped)
+-- slot -> { d, where } or { empty = true }: the best gear you own for the build on screen, where it isn't what you
+-- wear (in your bags or bank). The model, the slots and the stats show it (user 2026-12-05); a try-on goes over it.
+PW.ownedShow = {}
+local function shownOn(slot) return PW.preview[slot] or PW.ownedShow[slot] end
+local function allShown()
+  local m = {}
+  for slot, o in pairs(PW.ownedShow) do m[slot] = o end
+  for slot, p in pairs(PW.preview) do m[slot] = p end
+  return m
+end
 
 -- the sidebar buttons' selected look: Blizzard's tabs use a Hider (dark overlay when not selected) and a Highlight
 -- (the yellow border when selected)
@@ -63,7 +73,19 @@ local function setTabLook(t, selected)
   if tbl(t.Highlight) then t.Highlight:SetShown(not selected) end
   if tbl(t.TabBg) then t.TabBg:SetTexCoord(unpack(selected and TABBG_SELECTED or TABBG_UNSELECTED)) end
 end
-local UPGRADES_ICON = "Interface\\Icons\\Trade_BlackSmithing"   -- an anvil: improving your gear
+-- Pathway's own icon, a road through the hills at sunset (user 2026-12-05: the official logo; art/pathway-logo)
+local UPGRADES_ICON = "Interface\\AddOns\\Pathway\\Media\\Pathway"
+-- the Pathway tab on the window's right edge: the same tab, icon and look as Pathway's on the Professions window
+-- (user 2026-12-05: one app, so one way in that looks the same in both windows)
+-- (its icon is the anvil, as the old sidebar button's: user 2026-12-05)
+local sideTab
+local function syncSide()
+  if not sideTab then return end
+  local pd = G("PaperDollFrame")
+  local on = active and (not pd or pd:IsVisible()) and true or false
+  if sideTab.SetChecked then sideTab:SetChecked(on) end
+  if sideTab.sel then sideTab.sel:SetShown(on) end
+end
 
 
 ---------------------------------------------------------------------------
@@ -74,6 +96,33 @@ local paintBuildButton   -- defined with the build tabs' layout
 local title, now, note, msg, settingsBtn
 local empty   -- the panel's empty states (set up / no prices / working)
 
+-- your best owned item, beside an upgrade's tooltip where the game would show the worn one: when the game would
+-- compare (Shift held, or "always compare items" on)
+local function ownedCompare(self)
+  local t = G("ShoppingTooltip1")
+  if not t then return end
+  local cv = GetCVarBool and call(GetCVarBool, "alwaysCompareItems")
+  local want = cv or (IsModifiedClick and call(IsModifiedClick, "COMPAREITEMS")) or (IsShiftKeyDown and call(IsShiftKeyDown))
+  for _, n in ipairs({ "ShoppingTooltip2", "ShoppingTooltip3" }) do
+    local o = G(n)
+    if o and o.IsShown and o:IsShown() then o:Hide() end
+  end
+  if not want then
+    if t:IsShown() then t:Hide() end
+    return
+  end
+  if t.IsShown and t:IsShown() and t.pwLink == self.cmpLink and t.IsOwned and t:IsOwned(GameTooltip) then return end
+  t:SetOwner(GameTooltip, "ANCHOR_NONE")
+  t:ClearAllPoints()
+  t:SetPoint("TOPLEFT", GameTooltip, "TOPRIGHT", 0, -10)
+  pcall(t.SetHyperlink, t, self.cmpLink)
+  t:AddLine(self.cmpWhere == "bank" and "Your best for this build, in your bank" or "Your best for this build, in your bags", 1, .5, .1, true)
+  t.pwLink = self.cmpLink
+  t:Show()
+end
+
+local function compareTick(self) if self.cmpLink and GameTooltip:IsOwned(self) then ownedCompare(self) end end
+
 local function itemButton(parent, size)
   local b, tmpl = tryCreate("Button", nil, parent, { "ItemButtonTemplate" })
   if not tmpl or not b.icon then b.icon = b:CreateTexture(nil, "ARTWORK"); b.icon:SetAllPoints() end
@@ -81,6 +130,12 @@ local function itemButton(parent, size)
   if b.SetScale and tmpl then b:SetScale(size / 37); b:SetSize(37, 37) end
   b:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    -- compared with your best owned item for this build (bags/bank): the game's own comparison would show what's
+    -- worn (user 2026-12-05: a fishing rod), so it's turned off and that item shown beside it instead
+    if self.cmpLink then
+      self.cmpSet, self.cmp = true, GameTooltip.supportsItemComparison
+      GameTooltip.supportsItemComparison = false
+    end
     if self.link then pcall(GameTooltip.SetHyperlink, GameTooltip, self.link) elseif self.label then GameTooltip:SetText(self.label) end
     if self.tierLines then
       GameTooltip:AddLine(" ")
@@ -91,8 +146,22 @@ local function itemButton(parent, size)
     end
     if self.extra then GameTooltip:AddLine(self.extra, .4, 1, .4, true) end
     GameTooltip:Show()
+    -- (Shift pressed or let go while hovering: checked each frame, only while hovered)
+    if self.cmpLink then
+      ownedCompare(self)
+      self:SetScript("OnUpdate", compareTick)
+    end
   end)
-  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  b:SetScript("OnLeave", function(self)
+    self:SetScript("OnUpdate", nil)
+    if self.cmpSet then
+      GameTooltip.supportsItemComparison = self.cmp
+      self.cmpSet, self.cmp = nil, nil
+      local t = G("ShoppingTooltip1")
+      if t and t.IsOwned and t:IsOwned(GameTooltip) then t:Hide() end
+    end
+    GameTooltip:Hide()
+  end)
   b:SetScript("OnClick", function(self, button)
     if self.link and IsModifiedClick and IsModifiedClick("CHATLINK") and ChatEdit_InsertLink then
       local _, full = call(C_Item and C_Item.GetItemInfo or GetItemInfo, self.link)
@@ -114,19 +183,29 @@ local function wornDetails(slot)
 end
 
 PW.HEALTH_PER_STA, PW.MANA_PER_INT = 15, 15
--- stat changes from everything tried on, against what's worn in those slots
-function PW.PreviewDelta()
+-- stat changes from everything shown (tried on, or your best from the bags/bank), against what's worn in those slots.
+-- tryOnly: just the items tried on, against what they replace on screen: your best owned item where one is shown,
+-- else what's worn (user 2026-12-05: trying on a staff was compared with the fishing rod in hand, not the bag staff)
+function PW.PreviewDelta(tryOnly)
   local delta = {}
   local function add(stats, sign)
     for k, v in pairs(stats or {}) do if k ~= "dps" then delta[k] = (delta[k] or 0) + sign * v end end
   end
-  for slot, p in pairs(PW.preview) do
-    add(p.d.stats, 1)
-    local w = wornDetails(slot)
-    if w then add(w.stats, -1) end
+  local shown = tryOnly and PW.preview or allShown()
+  -- what a slot holds under the items counted: worn, or (tryOnly) your owned best shown there
+  local function under(slot)
+    local o = tryOnly and PW.ownedShow[slot]
+    if o then return o.d end   -- (an emptied off hand: nothing)
+    return wornDetails(slot)
+  end
+  for slot, p in pairs(shown) do
+    if p.d then add(p.d.stats, 1) end
+    local w = under(slot)
+    -- (an off hand left empty by a two-hander: taken off below, with the two-hander)
+    if w and not (slot == 17 and p.empty and shown[16]) then add(w.stats, -1) end
     -- a two-hander takes the off hand's place too
-    if slot == 16 and p.d.group == "twohand" and not PW.preview[17] then
-      local o = wornDetails(17)
+    if slot == 16 and p.d and p.d.group == "twohand" and not (shown[17] and shown[17].d) then
+      local o = under(17)
       if o then add(o.stats, -1) end
     end
   end
@@ -243,7 +322,7 @@ end
 -- try-on (refreshDelta); each row's bracket is redrawn the moment its label is set, because Forever's stat list reuses
 -- rows as it scrolls (2026-12-04: brackets used to ride along with a reused row until the next check)
 local function refreshDelta()
-  cachedDelta = (active and next(PW.preview)) and PW.PreviewDelta() or {}
+  cachedDelta = (active and (next(PW.preview) or next(PW.ownedShow))) and PW.PreviewDelta() or {}
 end
 
 -- spell damage for one school has no row of its own: it shows on the Spell Damage row as "(+19 Arcane)"
@@ -318,7 +397,13 @@ local function redress()
   m = m or G("CharacterModelFrame")
   if not m then return end
   if m.Dress then pcall(m.Dress, m) end
-  if m.TryOn then for _, p in pairs(PW.preview) do pcall(m.TryOn, m, p.d.link) end end
+  if m.TryOn then
+    -- a two-hander first, so a one-hander or off hand over it still shows
+    local list = {}
+    for slot, p in pairs(allShown()) do if p.d and p.d.link then list[#list + 1] = { slot = slot, p = p } end end
+    table.sort(list, function(a, b) return a.slot < b.slot end)
+    for _, e in ipairs(list) do pcall(m.TryOn, m, e.p.d.link) end
+  end
 end
 
 function PW:TryOn(slot, u)
@@ -334,6 +419,30 @@ local function clearPreviews()
   decorateStats()
 end
 PW.ClearTryOn = function() clearPreviews(); PW:PaintCharacterTab() end
+-- dress in the best you own for this build (or nothing, leaving the tab): only when it changed
+local function ownedKey(m)
+  local parts = {}
+  for slot, o in pairs(m) do parts[#parts + 1] = slot .. "=" .. (o.empty and "-" or tostring(o.d and o.d.link)) end
+  table.sort(parts)
+  return table.concat(parts, ",")
+end
+local function setOwnedShow(set)
+  local m = {}
+  if active and set and set.bestOwned then
+    for slot, o in pairs(set.bestOwned) do
+      if o.empty then
+        if call(GetInventoryItemLink, "player", slot) then m[slot] = o end
+      -- (just equipped from the bags: the list catches up after, but it's worn now)
+      elseif o.where ~= "worn" and o.d and o.d.link ~= call(GetInventoryItemLink, "player", slot) then m[slot] = o end
+    end
+  end
+  if ownedKey(m) == ownedKey(PW.ownedShow) then return end
+  PW.ownedShow = m
+  redress()
+  refreshDelta()
+  decorateStats()
+end
+PW.SetOwnedShow = setOwnedShow
 
 -- the panel sits under the Character window, as wide as it (2026-12-04: the user wanted it to read as part of the
 -- window). Kept on screen: on a short screen it overlaps the window's bottom edge rather than going off it.
@@ -506,7 +615,12 @@ local function buildPane()
   pane.fresh:SetSize(200, 16); pane.fresh:SetPoint("BOTTOMRIGHT", -14, 8)
   pane.fresh.text = text(pane.fresh, "GameFontDisableSmall", "RIGHT"); pane.fresh.text:SetAllPoints()
   pane.fresh:EnableMouse(true)
-  pane.fresh:SetScript("OnEnter", function(self)
+  -- the bank's age beside the prices' (user 2026-12-05), with the same tooltip look
+  pane.bank = CreateFrame("Frame", nil, pane)
+  pane.bank:SetSize(130, 16); pane.bank:SetPoint("RIGHT", pane.fresh, "LEFT", -12, 0)
+  pane.bank.text = text(pane.bank, "GameFontDisableSmall", "RIGHT"); pane.bank.text:SetAllPoints()
+  pane.bank:EnableMouse(true)
+  local function freshTipShow(self)
     if not self.tip then return end
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
     for i, l in ipairs(self.tip) do
@@ -515,9 +629,12 @@ local function buildPane()
       else GameTooltip:AddLine(l, .9, .9, .9, true) end
     end
     GameTooltip:Show()
-  end)
+  end
+  pane.fresh:SetScript("OnEnter", freshTipShow)
   pane.fresh:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  note = text(pane, "GameFontDisableSmall"); note:SetPoint("BOTTOMLEFT", 16, 10); note:SetPoint("RIGHT", pane.fresh, "LEFT", -10, 0)
+  pane.bank:SetScript("OnEnter", freshTipShow)
+  pane.bank:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  note = text(pane, "GameFontDisableSmall"); note:SetPoint("BOTTOMLEFT", 16, 10); note:SetPoint("RIGHT", pane.bank, "LEFT", -10, 0)
   -- empty states (2026-12-04, the first-time journey): a heading, a line on what to do, and a button when there's
   -- something to click (Open settings)
   empty = CreateFrame("Frame", nil, pane)
@@ -598,9 +715,18 @@ local function buildCover(slot, slotButton)
     GameTooltip.supportsItemComparison = false
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     local p = PW.preview[self.slot]
+    local o = PW.ownedShow[self.slot]
     if p then
       pcall(GameTooltip.SetHyperlink, GameTooltip, p.d.link)
       GameTooltip:AddLine("Trying on (not equipped). Right-click to take it off.", .4, 1, .4, true)
+    elseif o and o.empty then
+      GameTooltip:SetText(SLOT_LABEL[self.slot] or "")
+      GameTooltip:AddLine("Empty for this build: your best weapon for it is a two-hander.", 1, .82, 0, true)
+    elseif o then
+      pcall(GameTooltip.SetHyperlink, GameTooltip, o.d.link)
+      -- where it is, in orange: the slot itself has no mark (user 2026-12-05: no icon on it, no gold ring)
+      GameTooltip:AddLine("In your " .. (o.where == "bank" and "bank" or "bags") .. " (not equipped): your best for this build.", 1, .5, .1, true)
+      GameTooltip:AddLine("Upgrades for this slot are compared with it. Equip it to wear it.", .9, .9, .9, true)
     else
       if not (GameTooltip.SetInventoryItem and GameTooltip:SetInventoryItem("player", self.slot)) then
         GameTooltip:SetText(SLOT_LABEL[self.slot] or "")
@@ -658,6 +784,7 @@ local function setActive(on)
     switching = false
   end
   active = on
+  syncSide()
   if tab and tab.sel then tab.sel:SetShown(on and not tab.blizz) end
   if tab and tab.blizz then
     setTabLook(tab, on)
@@ -699,6 +826,7 @@ local function setActive(on)
     C_Timer.After(0, restoreGameLook)
     for _, c in pairs(covers) do c:Hide() end
     clearPreviews()
+    PW.SetOwnedShow(nil)
   end
 end
 PW.CharacterTabActive = function() return active and pane ~= nil and pane:IsVisible() end
@@ -740,14 +868,89 @@ local function matchGameTab()
   end
 end
 
+-- Forever's Character window has its own column of big tabs down its right edge (Character, Reputation, Skills, PvP,
+-- Currency, ...; user's screenshot 2026-12-05): ours goes under the lowest one, at its size, as ForeverCore puts
+-- Pathway's under the Professions window's column. Found by where they sit: shown buttons whose left edge is at the
+-- window's right edge.
+local function isOurs(k)
+  local o = k
+  for _ = 1, 6 do
+    if not o then return false end
+    if o == sideTab then return true end
+    o = o.GetParent and o:GetParent() or nil
+  end
+  return false
+end
+-- every shown frame near the window's right edge: (all = true) anything within 150 of it, for /pw frames; otherwise
+-- the column's tabs: left edge within 20 of the edge, tab-sized. Any frame type and parent: Forever's tabs aren't
+-- Buttons on CharacterFrame (0.28.1 found none that way).
+local function nearEdge(k, right, top, all)
+  if not (k.IsVisible and k:IsVisible()) or isOurs(k) then return false end
+  local l, t = k:GetLeft(), k:GetTop()
+  if not (l and t) then return false end
+  local w, h = k:GetWidth() or 0, k:GetHeight() or 0
+  if all then return l >= right - 40 and l <= right + 150 and t <= top + 20 and t >= top - 700 and w < 300 end
+  return math.abs(l - right) <= 20 and w >= 30 and w <= 120 and h >= 30 and h <= 140 and t <= top + 10 and t >= top - 700
+end
+local function sideColumn(all)
+  local right, top = CharacterFrame.GetRight and CharacterFrame:GetRight(), CharacterFrame.GetTop and CharacterFrame:GetTop()
+  if not (right and top) or type(EnumerateFrames) ~= "function" then return {} end
+  local found = {}
+  -- timed for /pw mem (2026-12-05 perf pass: its cost is the game's calls on every frame, which tests can't measure)
+  local clock = debugprofilestop or function() return GetTime() * 1000 end
+  local t0 = clock()
+  local k = EnumerateFrames()
+  local guard = 0
+  while k and guard < 200000 do
+    guard = guard + 1
+    -- (one function for every frame, the frame passed in: no closure made per frame)
+    local ok, hit = pcall(nearEdge, k, right, top, all)
+    if ok and hit then found[#found + 1] = k end
+    k = EnumerateFrames(k)
+  end
+  local ms = clock() - t0
+  PW.edgeRuns, PW.edgeMs, PW.edgeFrames = (PW.edgeRuns or 0) + 1, (PW.edgeMs or 0) + ms, guard
+  if ms > (PW.edgeWorstMs or 0) then PW.edgeWorstMs = ms end
+  table.sort(found, function(a, b) return a:GetTop() > b:GetTop() end)
+  return found
+end
+local function placeSide()
+  if not sideTab then return end
+  -- found once, then kept while it's still shown at the edge (looking through every frame costs a few ms)
+  local c = PW.sideCached
+  local okC = c and c.IsVisible and c:IsVisible() and c:GetLeft() and CharacterFrame:GetRight()
+    and math.abs(c:GetLeft() - CharacterFrame:GetRight()) <= 20
+  local col = okC and { c } or sideColumn()
+  -- the lowest one (a tab and the frame inside it can both match: the lowest bottom wins)
+  local last
+  for _, k in ipairs(col) do if not last or k:GetBottom() < last:GetBottom() then last = k end end
+  sideTab:ClearAllPoints()
+  PW.sideCached = last
+  if last then
+    sideTab:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, -2)
+    local w, h = last:GetWidth(), last:GetHeight()
+    if not sideTab.blizz and w and h and w > 0 and h > 0 then
+      sideTab:SetSize(w, h); sideTab.Icon:SetSize(math.floor(math.min(w, h) * 0.62), math.floor(math.min(w, h) * 0.62))
+    end
+    if sideTab.SetFrameLevel and last.GetFrameLevel then sideTab:SetFrameLevel(last:GetFrameLevel() + 1) end
+  else
+    sideTab:SetPoint("TOPLEFT", CharacterFrame, "TOPRIGHT", 0, -40)
+  end
+  PW.sideColumnCount = #col
+end
+
 placeTab = function()
+  pcall(placeSide)
   if not tab then return end
   local first = firstSidebarTab()
   pcall(matchGameTab)
   tab:ClearAllPoints()
   if first then tab:SetPoint("RIGHT", first, "LEFT", 0, 0)
   else tab:SetPoint("TOPRIGHT", CharacterFrame, "TOPRIGHT", -40, -30) end
-  tab:Show()
+  -- hidden: the Pathway side tab on the window's right edge is the one way in (user 2026-12-05: "remove the anvil
+  -- from the top tab bar"). It's still made, unseen, so the game's own buttons lose their selected look while ours is
+  -- open, as before
+  tab:Hide()
 end
 
 -- the selected look: ours while our pane shows, none on the game's buttons. The game redraws its buttons from more
@@ -787,14 +990,59 @@ local function ensure()
     tab.hl = tab:CreateTexture(nil, "HIGHLIGHT"); tab.hl:SetAllPoints(); tab.hl:SetColorTexture(1, 1, 1, .15)
   end
   tab:SetScript("OnShow", nil)   -- the template's own handlers expect one of Blizzard's panes
-  tab:SetScript("OnClick", function()
+  local function openUpgrades()
+    -- from Reputation or Skills: back to the Character page first (ToggleCharacter on the page showing would close it)
+    local pd = G("PaperDollFrame")
+    if pd and not pd:IsVisible() and type(ToggleCharacter) == "function" then pcall(ToggleCharacter, "PaperDollFrame") end
     local ok, err = pcall(setActive, true)
     if not ok then
       PW:Print("the Upgrades tab hit an error (saved for Claude): " .. tostring(err))
       PathwayDB.tabError = { at = time(), err = tostring(err) }
     end
+    syncSide()
     C_Timer.After(0.2, function() pcall(PW.DescribeTabs, PW) end)
-  end)
+  end
+  tab:SetScript("OnClick", openUpgrades)
+  -- the Pathway side tab, as on the Professions window (ForeverCore's ProfessionTabs builds those from the client's
+  -- LargeSideTabButtonTemplate, the first one under the window's top-right corner)
+  local tmpl2
+  sideTab, tmpl2 = tryCreate("Button", "PathwayCharacterSideTab", CharacterFrame, { "LargeSideTabButtonTemplate" })
+  sideTab.blizz = tmpl2 ~= nil and tbl(sideTab.Icon) ~= nil
+  placeSide()
+  local TIP = "Pathway: gear upgrades for your build, slot by slot."
+  if sideTab.blizz then
+    sideTab.Icon:SetTexture(UPGRADES_ICON)
+    if sideTab.SetFillToInterior then pcall(sideTab.SetFillToInterior, sideTab, true) end
+    sideTab.tooltipText = TIP
+  else
+    sideTab:SetSize(43, 55)
+    sideTab.bg = sideTab:CreateTexture(nil, "BACKGROUND"); sideTab.bg:SetAllPoints(); sideTab.bg:SetColorTexture(0, 0, 0, 0.7)
+    sideTab.Icon = sideTab:CreateTexture(nil, "ARTWORK"); sideTab.Icon:SetSize(32, 32); sideTab.Icon:SetPoint("CENTER")
+    sideTab.Icon:SetTexture(UPGRADES_ICON)
+    sideTab.sel = sideTab:CreateTexture(nil, "OVERLAY"); sideTab.sel:SetAllPoints(); sideTab.sel:SetColorTexture(1, .82, 0, .25); sideTab.sel:Hide()
+    sideTab.hl = sideTab:CreateTexture(nil, "HIGHLIGHT"); sideTab.hl:SetAllPoints(); sideTab.hl:SetColorTexture(1, 1, 1, .15)
+    sideTab:SetScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText("Pathway")
+      GameTooltip:AddLine(TIP, .9, .9, .9, true); GameTooltip:Show()
+    end)
+    sideTab:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  end
+  if sideTab.EnableMouse then sideTab:EnableMouse(true) end
+  if sideTab.blizz and sideTab.SetCustomOnMouseUpHandler then
+    sideTab:SetCustomOnMouseUpHandler(function(_, mouseButton, upInside)
+      if mouseButton == "LeftButton" and upInside then openUpgrades() else syncSide() end
+    end)
+  else
+    sideTab:SetScript("OnClick", openUpgrades)
+  end
+  sideTab:Show()
+  syncSide()
+  -- Reputation or Skills in front: the tab isn't lit; back on the Character page it is again if Upgrades is open
+  local pd = G("PaperDollFrame")
+  if pd and pd.HookScript then
+    pd:HookScript("OnShow", syncSide)
+    pd:HookScript("OnHide", syncSide)
+  end
   tab:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText("Upgrades")
     GameTooltip:AddLine("Pathway: Auction House upgrades for your build, slot by slot.", .9, .9, .9, true); GameTooltip:Show()
@@ -825,12 +1073,13 @@ local function ensure()
   -- keep our pane on top when the window reopens on it
   if CharacterFrame.HookScript then
     CharacterFrame:HookScript("OnShow", function()
-      placeTab(); C_Timer.After(0, placeTab)
+      placeTab(); C_Timer.After(0, placeTab); C_Timer.After(0.5, function() PW.sideCached = nil; placeTab() end)
       if active then C_Timer.After(0, function() setActive(true) end) end
     end)
     CharacterFrame:HookScript("OnHide", function()
       for _, c in pairs(covers) do c:Hide() end
       clearPreviews()
+      PW.SetOwnedShow(nil)
     end)
   end
   -- the stats pane redraws its numbers; put the changes back beside them
@@ -890,11 +1139,18 @@ function PW:PaintCharacterTab()
   local freshText, freshTip = PW.W.priceFreshness()
   pane.fresh.text:SetText(freshText); pane.fresh.tip = freshTip
   pane.fresh:SetShown(PW:CharData().spec ~= nil and scanAt ~= nil)   -- the empty states already say what's missing
+  local bankText, bankTip = PW.W.bankFreshness()
+  pane.bank.text:SetText(bankText); pane.bank.tip = bankTip
+  pane.bank:SetShown(PW:CharData().spec ~= nil)
+  -- each label as wide as its text, so the two sit side by side
+  local function fit(f) local w = f.text.GetStringWidth and f.text:GetStringWidth() or 0; if w and w > 0 then f:SetWidth(w + 2) end end
+  fit(pane.bank)
+  if pane.fresh:IsShown() then fit(pane.fresh) else pane.fresh:SetWidth(1) end
   PathwayDB.seen = PathwayDB.seen or {}
   local message, body, withButton
   -- no spec, or no activity ticked (no build tabs): nothing to work out, so the way to settings
   if PW:CharData().spec == nil or #PW:ActiveBuilds() == 0 then
-    message, body, withButton = "Set up Pathway", "Tell it your spec and what you play, and it'll find upgrades on the Auction House.", true
+    message, body, withButton = "Set up Pathway", "Tell it your spec and what you play, and it'll find you upgrades.", true
   elseif not scanAt and not (function() local w = PW.World.Sources() return w.vendor or w.quest or w.drop end)() then
     message, body = "No Auction House prices yet", "Visit an Auction House and click Pathway Scan, or scan with Auctionator."
   elseif not set then
@@ -928,11 +1184,20 @@ function PW:PaintCharacterTab()
   if not firstUp and withUps[1] then firstUp = withUps[1].slot end
   -- what's being tried on shows on its slot
   local tryCount, tryCost = 0, 0
+  setOwnedShow(not message and set or nil)
   for slot, c in pairs(covers) do
     local p = PW.preview[slot]
+    local o = PW.ownedShow[slot]
     if p then
-      c.prev:SetTexture(p.d.icon or 134400); c.prev:Show(); c.ring:Show()
+      c.prev:SetTexture(p.d.icon or 134400); c.prev:SetDesaturated(false); c.prev:Show()
+      c.ring:SetVertexColor(0.2, 1, 0.2); c.ring:Show()
       tryCount, tryCost = tryCount + 1, tryCost + (p.price or 0)
+    elseif o then
+      -- your own gear from the bags or bank, unmarked (where it is shows on hover, in orange); an emptied slot greyed out
+      c.prev:SetTexture(o.empty and "Interface\\Paperdoll\\UI-PaperDoll-Slot-SecondaryHand" or (o.d.icon or 134400))
+      c.prev:SetDesaturated(o.empty == true); c.prev:Show()
+      -- no ring (gold means other things elsewhere) and no mark on it (user 2026-12-05)
+      c.ring:Hide()
     else
       c.prev:Hide(); c.ring:Hide()
     end
@@ -984,6 +1249,7 @@ function PW:PaintCharacterTab()
   title:SetText(#withUps > 0 and "" or SLOT_LABEL[sel])
   now:SetText("")   -- what you wear there: shown when hovering an option (2026-12-04: the line ran off the panel)
   local ups = row and row.ups or {}
+  local fdbShown = false   -- a ForeverDB vendor or boss drop on show: its credit goes under the list (its terms; user 2026-12-05)
   for i, r in ipairs(optRows) do
     local u = ups[i]
     r.u, r.slot = u, sel
@@ -1010,19 +1276,33 @@ function PW:PaintCharacterTab()
       if SetItemButtonQuality then pcall(SetItemButtonQuality, r.icon, u.d.q, u.d.link) end
       setFit(r.name, qualityHex(u.d.q) .. u.d.name .. "|r")
       setFit(r.stats, PW.statText(u.d.stats, row.group == "ranged"))
-      local p = u.src and PW.World.Short(u.src) or money(u.price)
-      if not u.now then p = p .. "  " .. RED .. "lvl " .. u.d.req .. "|r" elseif u.price > res.money then p = p .. "  " .. RED .. "over budget|r"
-      elseif u.src and u.src.kind == "quest" and (u.src.req or 0) > res.level then p = p .. "  " .. RED .. "quest at lvl " .. u.src.req .. "|r" end
+      -- a vendor's price first, then where (ForeverDB, user 2026-12-05)
+      local p = u.src and ((u.src.price and (money(u.src.price) .. "   ") or "") .. PW.World.Short(u.src)) or money(u.price)
+      if u.src and u.src.fdb then fdbShown = true end
+      -- a quest's level and chain go first, so a long quest name can't cut them off (user 2026-12-06)
+      local isQuest = u.src and u.src.kind == "quest"
+      local needLvl = math.max(u.d.req or 0, isQuest and (u.src.req or 0) or 0)
+      if isQuest then
+        local tags = ""
+        if (u.src.req or 0) > res.level then tags = tags .. RED .. "Quest at lvl " .. u.src.req .. "|r  " end
+        if u.src.before and #u.src.before > 0 then tags = tags .. WARN .. "Chain|r  " end
+        p = tags .. p
+        if not u.now and (u.d.req or 0) > res.level then p = p .. "  " .. RED .. "wear at lvl " .. u.d.req .. "|r" end
+      elseif not u.now then p = p .. "  " .. RED .. "lvl " .. u.d.req .. "|r" end
+      if u.now and u.price > res.money then p = p .. "  " .. RED .. "over budget|r" end
       setFit(r.price, p)
       local t = PW.W.tier(u)
       local ok = u.now and u.price <= res.money
       PW.W.setArrows(r.arrows, t.n, ok)
       r.gain:SetText((ok and GREEN or WARN) .. t.short .. "|r")
-      r.icon.tierLines = PW.W.tierLines(u, set, row.worn)
+      r.icon.tierLines = PW.W.tierLines(u, set, row.worn, row.where)
+      local owned = row.worn and row.where and row.where ~= "worn" and row.worn.link
+      r.icon.cmpLink = owned or nil
+      r.icon.cmpWhere = owned and row.where or nil
       if u.now then
         r.rank:SetText(i); r.lvl:SetText(""); r:SetAlpha(1)
       else
-        r.rank:SetText(""); r.lvl:SetText(RED .. "Lvl " .. u.d.req .. "|r"); r:SetAlpha(0.7)
+        r.rank:SetText(""); r.lvl:SetText(RED .. "Lvl " .. needLvl .. "|r"); r:SetAlpha(0.7)
       end
       r:Show()
     else
@@ -1031,11 +1311,15 @@ function PW:PaintCharacterTab()
   end
   if tryCount > 0 then
     -- every stat it changes, here too: some (spell damage for one school) have no row on the stats pane
-    local summary = PW.DeltaText(PW.PreviewDelta())
+    local summary = PW.DeltaText(PW.PreviewDelta(true))
     note:SetText(GREEN .. "Trying on " .. tryCount .. (tryCount == 1 and " item" or " items") .. "|r (" .. money(tryCost) .. "): "
       .. (summary ~= "" and summary or "no stat changes") .. ". Right-click a slot to take one off.")
   else
-    note:SetText(#ups == 0 and ("Nothing better for this slot " .. (PW.World.Available() and "on the Auction House, from vendors or quests" or "on the Auction House") .. " right now.") or "")
+    local w = PW.World.Sources()
+    local where = (w.vendor and w.quest and "on the Auction House, from vendors or quests") or (w.vendor and "on the Auction House or from vendors")
+      or (w.quest and "on the Auction House or from quests") or "on the Auction House"
+    note:SetText(#ups == 0 and ("Nothing better for this slot " .. where .. " right now.")
+      or (fdbShown and (GREY .. "Data from ForeverDB.net (https://foreverdb.net)|r") or ""))
   end
 end
 PW:OnChange(function() if active then PW:PaintCharacterTab() end end)
@@ -1137,7 +1421,22 @@ function PW:DescribeFrames()
       local k = PW.StatKey(r.label:GetText())
       stats[#stats + 1] = tostring(r.label:GetText()) .. " = " .. tostring(r.value:GetText()) .. " -> " .. tostring(k)
     end
-    PathwayDB.frameReport = { at = time(), lines = out, stats = stats,
+    local col = {}
+    for _, k in ipairs(sideColumn(true)) do
+      local par = k.GetParent and k:GetParent()
+      col[#col + 1] = ("%s (%s) parent %s %dx%d at %d,%d level %d mouse %s"):format(k.GetName and k:GetName() or "unnamed",
+        k.GetObjectType and k:GetObjectType() or "?", par and par.GetName and par:GetName() or (par and "unnamed" or "-"),
+        k:GetWidth(), k:GetHeight(), math.floor(k:GetLeft() - CharacterFrame:GetLeft()), math.floor(CharacterFrame:GetTop() - k:GetTop()),
+        k:GetFrameLevel() or 0, tostring(k.IsMouseEnabled and k:IsMouseEnabled()))
+    end
+    col.frameRight = math.floor(CharacterFrame:GetRight() - CharacterFrame:GetLeft())
+    col.placed = PW.sideColumnCount
+    local st = sideTab
+    local side = st and ("%s %dx%d at %s,%s shown %s visible %s level %s strata %s template %s"):format(st.GetName and st:GetName() or "?",
+      st:GetWidth() or 0, st:GetHeight() or 0, tostring(st:GetLeft() and math.floor(st:GetLeft() - CharacterFrame:GetLeft())),
+      tostring(st:GetTop() and math.floor(CharacterFrame:GetTop() - st:GetTop())), tostring(st:IsShown()), tostring(st:IsVisible()),
+      tostring(st:GetFrameLevel()), tostring(st.GetFrameStrata and st:GetFrameStrata()), tostring(st.blizz)) or "not built"
+    PathwayDB.frameReport = { at = time(), lines = out, stats = stats, column = col, sideTab = side,
       popout = tbl(G("CharacterHeadSlot") and CharacterHeadSlot.popoutButton) and "yes" or "no" }
     PW:Print(("found %d icon buttons on the Character window; saved. Type /reload so Claude can read them."):format(#out))
   else

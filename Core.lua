@@ -7,6 +7,11 @@ local PW = {}
 NS.PW = PW
 _G.Pathway = PW
 
+-- data from Classic (QuestieDB, or ForeverDB's Classic fallback) rather than seen in WoW Forever: a small "i" beside it,
+-- and this line in its tooltip (user 2026-12-06: NPCs rarely move, so a place from Classic beats none, said briefly)
+PW.CLASSIC_ICON = "|TInterface\\COMMON\\help-i:14:14|t"
+PW.CLASSIC_NOTE = "|cff9d9d9d" .. PW.CLASSIC_ICON .. " From Classic data: should match Forever, not yet confirmed.|r"
+
 function PW:Print(msg) DEFAULT_CHAT_FRAME:AddMessage("|cff6fbf73Pathway:|r " .. tostring(msg)) end
 
 function PW.call(fn, ...)
@@ -65,6 +70,8 @@ PW:On("ADDON_LOADED", function(name)
   if name ~= "Pathway" then return end
   PathwayDB = PathwayDB or {}
   PathwayDB.scans = PathwayDB.scans or {}
+  -- 0.27.2: vendor prices were recorded when you opened a vendor; dropped (built for any player, user 2026-12-05)
+  PathwayDB.vendorPrices = nil
 end)
 
 -- a time budget for background jobs: call the returned function often; it pauses the job until the next frame
@@ -127,6 +134,13 @@ SlashCmdList.PATHWAY = function(msg)
     PW:Print("looking for upgrades again (vendor and quest items may take about 20 seconds to load).")
     PW.RetryItems()
     PW:Recompute(true)
+  elseif msg == "browse" then
+    PW.BrowseProbe()   -- the search-style scan, timed and compared with the full scan (Scan.lua)
+  elseif msg == "ahlog" then
+    -- what the Auction House did on your last purchases (shopping list: which way a purchase came in)
+    local log = PathwayDB.ahLog or {}
+    if #log == 0 then PW:Print("nothing logged at the Auction House yet.") end
+    for k = math.max(1, #log - 14), #log do PW:Print(log[k]) end
   elseif msg == "mem" then
     -- Pathway's memory after a full clean-up (a short pause), and how many items it keeps details for
     collectgarbage("collect")
@@ -137,11 +151,17 @@ SlashCmdList.PATHWAY = function(msg)
     local tab = (PW.tabFrames or 0) > 0 and {
       frames = PW.tabFrames, avgMs = (PW.tabMs or 0) / PW.tabFrames, worstMs = PW.tabWorstMs or 0,
       statRuns = PW.tabStatsRuns or 0, statAvgMs = (PW.tabStatsRuns or 0) > 0 and (PW.tabStatsMs / PW.tabStatsRuns) or 0 } or nil
-    PathwayDB.memReport = { at = time(), kb = math.floor(kb), items = n, tab = tab }
+    local edge = (PW.edgeRuns or 0) > 0 and { runs = PW.edgeRuns, avgMs = PW.edgeMs / PW.edgeRuns, worstMs = PW.edgeWorstMs or 0,
+      frames = PW.edgeFrames or 0 } or nil
+    PathwayDB.memReport = { at = time(), kb = math.floor(kb), items = n, tab = tab, edge = edge }
     PW:Print(("memory: %.1f MB, details of %d items. /reload to save this."):format(kb / 1024, n))
     if tab then
       PW:Print(("Upgrades tab while open: %d frames, %.3f ms a frame on average (worst %.2f ms); stat display %d times, %.2f ms each"):format(
         tab.frames, tab.avgMs, tab.worstMs, tab.statRuns, tab.statAvgMs))
+    end
+    if edge then
+      PW:Print(("Character window tab placement: %d searches of %d frames, %.1f ms each (worst %.1f ms)"):format(
+        edge.runs, edge.frames, edge.avgMs, edge.worstMs))
     end
   elseif msg == "bench" then
     -- reads the same items several ways (a short pause in game is expected)
@@ -219,6 +239,21 @@ SlashCmdList.PATHWAY = function(msg)
     PW:Print(("profession art: list %s, page %s, border %s. /reload to save it for Claude."):format(
       a.list and (a.list.atlas or tostring(a.list.file)) or "none", a.form and (a.form.atlas or tostring(a.form.file)) or "none",
       tostring(a.layout or "none")))
+  elseif msg == "scanrec" then
+    -- the next scan records the whole details step (no early end), for tools/scan_replay.py (2026-12-06)
+    PathwayDB.scanFull = not PathwayDB.scanFull or nil
+    PW:Print(PathwayDB.scanFull and "The next scan runs the full 2 minutes of loading details and records them. /pw scanrec again to cancel."
+      or "Full recording cancelled: the next scan ends as usual.")
+  elseif msg == "proffont" then
+    -- the fonts, colours and letter spacing of the game's recipe page and Pathway's page (ProfessionsTab.lua)
+    local r, why = PW.ProfFontReport()
+    if not r then PW:Print("proffont: " .. why) else
+      PathwayDB.profFont = PathwayDB.profFont or {}
+      local key = (r.pathway[1] or ""):find("isn't open", 1, true) and "game" or "pathway"
+      PathwayDB.profFont[key] = r
+      PW:Print(("proffont: %d looks on the recipe list, %d on its details, %d on Pathway's page saved (%s). /reload to save for Claude."):format(
+        #r.gameRecipeList, #r.gameSchematic, #r.pathway, key))
+    end
   elseif msg == "help" then
     PW:Print("/pw: upgrades on your Character window. /pw settings: choose your builds. /pw prof: professions (the Pathway tab in the profession window). /pw window: the settings and professions window. /pw scan: scan the Auction House (stand at it). /pw shop: the shopping list (at the AH). /pw refresh: look for upgrades again now. /pw world: vendor and quest item report. /pw talents, /pw frames: what it reads.")
   else

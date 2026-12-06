@@ -64,7 +64,7 @@ function Shop.Add(e)
     have.price = e.price or have.price
   else
     local l = list()
-    l[#l + 1] = { key = e.key, id = e.id, name = e.name, link = e.link, need = e.need or 1, kind = e.kind or "gear", price = e.price, folder = folder }
+    l[#l + 1] = { key = e.key, id = e.id, name = (not PW.IsStandInName(e.name)) and e.name or nil, link = e.link, need = e.need or 1, kind = e.kind or "gear", price = e.price, folder = folder }
   end
   PW:Changed()
 end
@@ -118,11 +118,38 @@ end
 Shop.InMail = inMail
 function Shop.Bought(id, qty)
   if not (id and qty and qty > 0) then return end
+  -- bought all that was still needed: off the list (user 2026-12-06: a player's Silken Thread said "in mailbox" on a
+  -- later list, long after she'd used it); less than that: kept, with what's on its way
+  local l = list()
+  for i = #l, 1, -1 do
+    local e = l[i]
+    if e.id == id and qty >= math.max(0, (e.need or 1) - bagCount(id) - inMail(id)) then table.remove(l, i) end
+  end
   local book = mailBook()
   local m = book[id]
   if m then m.qty = inMail(id) + qty; m.base = bagCount(id) else book[id] = { qty = qty, base = bagCount(id) } end
   PW:Changed()
 end
+
+-- what's really in the mailbox, read when it's open: a purchase taken out (and maybe used up) stops counting as
+-- "in mailbox" (it was only cleared when the bags were seen to grow by it)
+local function syncMail()
+  local n = call(GetInboxNumItems)
+  if not n then return end
+  local inbox = {}
+  for i = 1, n do
+    for j = 1, (rawget(_G, "ATTACHMENTS_MAX_RECEIVE") or 16) do
+      local _, itemId, _, count = call(GetInboxItem, i, j)
+      if itemId then inbox[itemId] = (inbox[itemId] or 0) + (count or 1) end
+    end
+  end
+  local book = mailBook()
+  for id in pairs(book) do
+    if (inbox[id] or 0) > 0 then book[id] = { qty = inbox[id], base = bagCount(id) } else book[id] = nil end
+  end
+  PW:Changed()
+end
+Shop.SyncMail = syncMail
 
 -- how many you have: bags and bank, plus bought and still in the mail; gear also counts when worn
 local function haveCount(e)
@@ -146,11 +173,19 @@ function Shop.Items()
     local missing = math.max(0, (e.need or 1) - have)
     local unit = scan and ((e.kind == "gear" and scan.gear and scan.gear[e.key]) or (scan.prices and scan.prices[e.id])) or e.price
     local cost = unit and unit * missing or nil
-    local name = e.name or PW.itemName and PW.itemName(e.id) or ("item " .. e.id)
+    -- a vendor sells it too (user 2026-12-06): its price beside the AH's, and the cheaper one in the total
+    local vend = e.kind == "mat" and PW.VendorPrice and PW.VendorPrice(e.id) or nil
+    local vcost = vend and vend * missing or nil
+    local pay = (cost and vcost) and math.min(cost, vcost) or cost or vcost
+    -- a name saved as "item 1234" (the game didn't have the item yet) is looked up again, and kept once known
+    if PW.IsStandInName(e.name) then e.name = nil end
+    local name = e.name or PW.itemName(e.id)
+    if PW.IsStandInName(name) then Shop.waitingNames = true elseif not e.name and e.kind == "mat" then e.name = name end
     local folder = folderOf(e)
     local on = Shop.FolderOn(folder)
-    if on then total = total + (cost or 0) end
-    out[#out + 1] = { e = e, have = have, missing = missing, unit = unit, cost = cost, name = name, folder = folder, on = on }
+    if on then total = total + (pay or 0) end
+    out[#out + 1] = { e = e, have = have, missing = missing, unit = unit, cost = cost, name = name, folder = folder, on = on,
+      vendor = vend, vcost = vcost, pay = pay }
   end
   return out, total
 end
@@ -171,7 +206,7 @@ function Shop.Folders()
       out[#out + 1] = fo
     end
     fo.items[#fo.items + 1] = it
-    if it.missing > 0 then fo.toBuy = fo.toBuy + 1; fo.cost = fo.cost + (it.cost or 0) end
+    if it.missing > 0 then fo.toBuy = fo.toBuy + 1; fo.cost = fo.cost + (it.pay or 0) end   -- (the cheaper of AH and vendor)
   end
   table.sort(out, function(a, b)
     if (a.name == GEAR) ~= (b.name == GEAR) then return a.name == GEAR end
@@ -340,34 +375,96 @@ end
 for _, ev in ipairs({ "COMMODITY_SEARCH_RESULTS_RECEIVED", "COMMODITY_SEARCH_RESULTS_UPDATED" }) do
   PW:On(ev, function() if #list() > 0 then pcall(applyQuantity) end end)
 end
--- what you buy: a stack (commodities) by the item and amount asked for; gear by the listing bought
-local buying, bids = nil, {}
+-- what you buy: a stack (commodities) by the item and amount asked for; gear by the listing bought.
+-- 2026-12-05 (user: bought gear with Buyout, the list didn't change): three ways in, whichever the Forever client
+-- gives: the bid hook + AUCTION_HOUSE_PURCHASE_COMPLETED, the commodity hooks + COMMODITY_PURCHASE_SUCCEEDED, and the
+-- game's own "You won an auction for X" chat line (matched to the list by name). A purchase counts once: a second
+-- way in for the same item within a few seconds is the same purchase. What happens is logged (PathwayDB.ahLog, last
+-- 40; /pw ahlog) so a way that never fires can be seen.
+local buying, bids, lastBought = nil, {}, {}
+local function ahLog(...)
+  if not PathwayDB then return end
+  PathwayDB.ahLog = PathwayDB.ahLog or {}
+  local parts = {}
+  for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
+  table.insert(PathwayDB.ahLog, date("%H:%M:%S") .. " " .. table.concat(parts, " "))
+  while #PathwayDB.ahLog > 40 do table.remove(PathwayDB.ahLog, 1) end
+end
+Shop.Log = ahLog
+local function bought(id, qty, via)
+  local t = GetTime()
+  if lastBought[id] and t - lastBought[id] < 5 then ahLog("same purchase again via", via, id) return end
+  lastBought[id] = t
+  ahLog("bought", id, "x" .. qty, "via", via)
+  Shop.Bought(id, qty)
+end
+-- the item on the buy page, however this client exposes it
+local function buyPageItem()
+  local ah = rawget(_G, "AuctionHouseFrame")
+  local bf = ah and ah.ItemBuyFrame
+  if not bf then return nil end
+  local tries = {
+    function() return bf:GetItemKey() end,
+    function() return bf.itemKey end,
+    function() return bf.ItemDisplay and bf.ItemDisplay:GetItemKey() end,
+    function() return bf.ItemDisplay and bf.ItemDisplay.itemKey end,
+  }
+  for _, f in ipairs(tries) do
+    local ok, key = pcall(f)
+    if ok and type(key) == "table" and key.itemID then return key.itemID end
+  end
+end
 local AHapi = rawget(_G, "C_AuctionHouse")
 if AHapi and hooksecurefunc then
   for _, fn in ipairs({ "StartCommoditiesPurchase", "ConfirmCommoditiesPurchase" }) do
     if type(AHapi[fn]) == "function" then
-      hooksecurefunc(AHapi, fn, function(itemID, quantity) buying = { id = itemID, qty = quantity } end)
+      hooksecurefunc(AHapi, fn, function(itemID, quantity) buying = { id = itemID, qty = quantity }; ahLog(fn, itemID, quantity) end)
     end
   end
   if type(AHapi.PlaceBid) == "function" then
-    hooksecurefunc(AHapi, "PlaceBid", function(auctionID)
-      local ah = rawget(_G, "AuctionHouseFrame")
-      local bf = ah and ah.ItemBuyFrame
-      local ok, key = false, nil
-      if bf and type(bf.GetItemKey) == "function" then ok, key = pcall(bf.GetItemKey, bf) end
-      if ok and type(key) == "table" and key.itemID then bids[auctionID] = key.itemID end
+    hooksecurefunc(AHapi, "PlaceBid", function(auctionID, amount)
+      local id = buyPageItem()
+      if id then bids[auctionID] = id end
+      ahLog("PlaceBid", auctionID, amount, "item", id)
     end)
   end
 end
 PW:On("COMMODITY_PURCHASE_SUCCEEDED", function()
   applying = nil
-  if buying then Shop.Bought(buying.id, buying.qty); buying = nil end
+  ahLog("COMMODITY_PURCHASE_SUCCEEDED", buying and buying.id)
+  if buying then bought(buying.id, buying.qty, "commodity"); buying = nil end
   PW:Changed()
 end)
-PW:On("COMMODITY_PURCHASE_FAILED", function() buying = nil end)
-PW:On("AUCTION_HOUSE_PURCHASE_COMPLETED", function(_, auctionID)
+PW:On("COMMODITY_PURCHASE_FAILED", function() ahLog("COMMODITY_PURCHASE_FAILED"); buying = nil end)
+PW:On("AUCTION_HOUSE_PURCHASE_COMPLETED", function(auctionID)   -- PW:On passes the event's values, no name first
   local id = bids[auctionID]
-  if id then bids[auctionID] = nil; Shop.Bought(id, 1) end
+  ahLog("AUCTION_HOUSE_PURCHASE_COMPLETED", auctionID, "item", id)
+  if id then bids[auctionID] = nil; bought(id, 1, "bid") end
+end)
+-- the game's message when an auction is yours ("You won an auction for %s"), matched to the list by name
+local wonPattern
+do
+  local fmt = rawget(_G, "ERR_AUCTION_WON_S")
+  if type(fmt) == "string" and fmt:find("%s", 1, true) then
+    wonPattern = "^" .. fmt:gsub("([%^%$%(%)%.%[%]%*%+%-%?])", "%%%1"):gsub("%%s", "(.+)") .. "$"
+  end
+end
+PW:On("CHAT_MSG_SYSTEM", function(msg)
+  if not (wonPattern and type(msg) == "string") then return end
+  local name = msg:match(wonPattern)
+  if not name then return end
+  name = name:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|H.-|h%[?(.-)%]?|h", "%1")
+  ahLog("won message", name)
+  local lname = name:lower()
+  for _, e in ipairs(list()) do
+    local en = (e.name or (PW.itemName and PW.itemName(e.id)) or ""):lower()
+    if en == lname then
+      -- a stack: the amount from the commodity hook if it was this item; otherwise gear, one
+      local qty = (buying and buying.id == e.id and buying.qty) or (e.kind ~= "mat" and 1) or nil
+      if qty then bought(e.id, qty, "message") else ahLog("won message for a material without its amount", e.id) end
+      return
+    end
+  end
 end)
 
 ---------------------------------------------------------------------------
@@ -396,7 +493,7 @@ local function build()
   if f or not ah then return f end
   local tmpl
   f, tmpl = Widgets.tryCreate("Frame", "PathwayShopFrame", ah, { "PortraitFrameTemplate", "ButtonFrameTemplate", "BasicFrameTemplateWithInset" })
-  f:SetSize(360, 126 + ROWS * ROW_H)
+  f:SetSize(424, 126 + ROWS * ROW_H)   -- (424: the Vendor column)
   f:SetClampedToScreen(true)
   f:EnableMouse(true)
   if Widgets.tbl(f.Inset) then f.Inset:Hide() end
@@ -413,7 +510,7 @@ local function build()
   local function head(label, x, w, justify)
     local h = text(f, "GameFontNormalSmall", justify or "LEFT"); h:SetPoint("BOTTOMLEFT", box, "TOPLEFT", x, 3); h:SetWidth(w); h:SetText(label)
   end
-  head("Item", 8, 150); head("Have", 176, 34, "RIGHT"); head("Need", 214, 34, "RIGHT"); head("Cost", 250, 64, "RIGHT")
+  head("Item", 8, 150); head("Have", 176, 34, "RIGHT"); head("Buy", 214, 34, "RIGHT"); head("AH cost", 250, 64, "RIGHT"); head("Vendor", 316, 60, "RIGHT")
   rows = {}
   for i = 1, ROWS do
     local r = CreateFrame("Button", nil, box)
@@ -426,6 +523,7 @@ local function build()
     r.have = text(r, "GameFontHighlightSmall", "RIGHT"); r.have:SetPoint("LEFT", 168, 0); r.have:SetWidth(34)
     r.need = text(r, "GameFontHighlightSmall", "RIGHT"); r.need:SetPoint("LEFT", 206, 0); r.need:SetWidth(34)
     r.cost = text(r, "GameFontHighlightSmall", "RIGHT"); r.cost:SetPoint("LEFT", 242, 0); r.cost:SetWidth(64)
+    r.vend = text(r, "GameFontHighlightSmall", "RIGHT"); r.vend:SetPoint("LEFT", 308, 0); r.vend:SetWidth(60)
     r.del = CreateFrame("Button", nil, r, "UIPanelCloseButton")
     r.del:SetSize(20, 20); r.del:SetPoint("RIGHT", 2, 0)
     r.del:SetScript("OnClick", function(self)
@@ -463,7 +561,16 @@ local function build()
       if not self.it then return end
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
       if self.it.e.link then pcall(GameTooltip.SetHyperlink, GameTooltip, self.it.e.link) else GameTooltip:SetText(self.it.name) end
+      GameTooltip:AddLine(("Needed: %d   You have: %d   Still to buy: %d"):format(self.it.e.need or 1, self.it.have, self.it.missing), 1, 1, 1)
+      GameTooltip:AddLine("You have counts your bags and bank.", .6, .6, .6, true)
       if self.mail then GameTooltip:AddLine(self.mail .. " bought and waiting in your mailbox (counted as yours).", .4, 1, .4, true) end
+      local it = self.it
+      if it.vendor and it.missing > 0 then
+        local cheaper = not it.cost or it.vcost < it.cost
+        GameTooltip:AddLine(("A vendor sells it: %s each, %s for the %d still to buy.%s"):format(money(it.vendor), money(it.vcost), it.missing,
+          cheaper and (it.cost and " Cheaper than the Auction House." or "") or " The Auction House is cheaper now."),
+          cheaper and .4 or .9, cheaper and 1 or .9, cheaper and .4 or .9, true)
+      end
       GameTooltip:AddLine(self.it.missing > 0 and "Click to search the Auction House for it." or "You have enough of these.", .9, .9, .9, true)
       GameTooltip:Show()
     end)
@@ -501,7 +608,7 @@ function Shop.Refresh()
     r.it, r.folder = v and v.it, v and v.folder
     if v and v.folder then
       local fo = v.folder
-      r.icon:Hide(); r.name:Hide(); r.have:SetText(""); r.need:SetText("")
+      r.icon:Hide(); r.name:Hide(); r.have:SetText(""); r.need:SetText(""); r.vend:SetText("")
       r.check:Show(); r.check:SetChecked(fo.on)
       r.fold:Show()
       setFit(r.fold, (fo.open and "- " or "+ ") .. (fo.on and "" or GREY) .. fo.label .. (fo.on and "" or "|r") .. GREY .. "  (" .. #fo.items .. ")|r")
@@ -519,9 +626,12 @@ function Shop.Refresh()
       local q = it.e.link and select(3, call(C_Item and C_Item.GetItemInfo or GetItemInfo, it.e.link))
       setFit(r.name, (done or not it.on) and (GREY .. it.name .. "|r") or (qualityHex(q) .. it.name .. "|r"))
       local mail = inMail(it.e.id)
-      r.have:SetText((done and GREEN or "") .. it.have .. (done and "|r" or "")); r.need:SetText(it.e.need or 1)
+      r.have:SetText((done and GREEN or "") .. it.have .. (done and "|r" or "")); r.need:SetText(done and (GREY .. "-|r") or it.missing)   -- still to buy (user 2026-12-06: "Need 20" read as buy 20 with 26 in her bags)
       r.mail = mail > 0 and mail or nil
       r.cost:SetText(done and (GREEN .. (mail > 0 and "Got (mail)" or "Got") .. "|r") or (it.cost and ((it.on and "" or GREY) .. money(it.cost) .. (it.on and "" or "|r")) or GREY .. "?|r"))
+      -- the vendor's, green where it's cheaper than the AH (or the AH has none)
+      local vCheaper = it.vcost and (not it.cost or it.vcost < it.cost)
+      r.vend:SetText((done or not it.vcost) and (GREY .. "-|r") or (((vCheaper and it.on) and GREEN or GREY) .. money(it.vcost) .. "|r"))
       r.sel:SetShown(Shop.lastSearched == it.e.key)
       r:Show()
     else
@@ -545,14 +655,27 @@ function Shop.Hide() if f then f:Hide() end end
 function Shop.Toggle() if f and f:IsShown() then Shop.Hide() else Shop.Show() end end
 function Shop.IsShown() return f ~= nil and f:IsShown() end
 
--- opens with the Auction House when something is still to buy; re-placed a moment later, as CraftProfit opens its
--- own list on the same event
+-- opens with the Auction House whenever the list has something in a ticked folder, "Got all" included (user
+-- 2026-12-06: a player added Guardian Gloves' materials, then had them all, and the list just didn't show; it opened only
+-- when something was still to buy); re-placed a moment later, as CraftProfit opens its own list on the same event
 PW:On("AUCTION_HOUSE_SHOW", function()
-  if #Shop.ToBuy() > 0 then
+  local any = false
+  for _, it in ipairs((Shop.Items())) do if it.on then any = true break end end
+  if any then
     Shop.Show()
     C_Timer.After(0.2, function() place() end)
   end
 end)
 PW:On("AUCTION_HOUSE_CLOSED", function() lookup, Shop.status = nil, nil; Shop.Hide() end)
 PW:On("BAG_UPDATE_DELAYED", function() Shop.Refresh() end)
+PW:On("MAIL_INBOX_UPDATE", function() syncMail() end)
+PW:On("MAIL_CLOSED", function() syncMail() end)
 PW:OnChange(function() Shop.Refresh() end)
+
+-- names arriving after the list was drawn: drawn again (once per burst)
+local namesQueued = false
+PW:On("GET_ITEM_INFO_RECEIVED", function()
+  if not Shop.waitingNames or namesQueued then return end
+  namesQueued = true
+  C_Timer.After(0.3, function() namesQueued = false; Shop.waitingNames = false; pcall(Shop.Refresh) end)
+end)

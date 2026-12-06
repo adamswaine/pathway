@@ -21,6 +21,10 @@ local function dbs()
   end
 end
 function W.Available() return dbs() ~= nil end
+-- vendors: ForeverDB's, bundled (Data_ForeverDB.lua; user 2026-12-05): seen in Forever, with prices, no QuestieDB needed
+function W.HasVendors() return PW.FDB ~= nil and type(PW.FDB.GEAR) == "table" and next(PW.FDB.GEAR) ~= nil end
+-- boss drops seen in Forever, bundled (ForeverDB's dungeon loot, 0.36.0): no QuestieDB needed
+function W.HasDrops() return PW.FDB ~= nil and type(PW.FDB.DROPS) == "table" and next(PW.FDB.DROPS) ~= nil end
 
 local function get(db, id, field)
   local ok, v = pcall(db.Get, id, field)
@@ -163,24 +167,51 @@ end
 local index, indexLevel
 function W.IndexReady() return index ~= nil end
 local function farFrom(ilvl, level) return ilvl > 0 and (ilvl < level - 8 or ilvl - 5 > level + SOON) end
+-- Vendors come from ForeverDB (e.fdb: its { item level, required level, npc, price, ... } line), not QuestieDB, whose
+-- vendor lists are Classic data without prices.
 function W.Index(step, level)
   level = level or 0
   if index and indexLevel == level then return index end
+  local out, byId = {}, {}
   local I = dbs()
-  if not I then return {} end
-  local ok, ids = pcall(I.GetAllIds)
-  local out = {}
+  local ok, ids = false, nil
+  if I then ok, ids = pcall(I.GetAllIds) end
   for _, id in ipairs(ok and ids or {}) do
     if step then step() end
     local class = get(I, id, "class")
     if class == 2 or class == 4 then   -- weapons and armour
       local ilvl = get(I, id, "itemLevel")
       if not (level > 0 and farFrom(ilvl or 0, level)) then
-        local v, q, dr = get(I, id, "vendors"), get(I, id, "questRewards"), get(I, id, "npcDrops")
-        if v or q or dr then
-          out[#out + 1] = { id = id, req = get(I, id, "requiredLevel") or 0, ilvl = ilvl, vendors = v, quests = q, drops = dr }
+        local q, dr = get(I, id, "questRewards"), get(I, id, "npcDrops")
+        if q or dr then
+          local e = { id = id, req = get(I, id, "requiredLevel") or 0, ilvl = ilvl, quests = q, drops = dr }
+          out[#out + 1] = e
+          byId[id] = e
         end
       end
+    end
+  end
+  for id, g in pairs(W.HasVendors() and PW.FDB.GEAR or {}) do
+    if not (level > 0 and farFrom(g[1] or 0, level)) then
+      local e = byId[id]
+      if not e then
+        e = { id = id, req = g[2] or 0, ilvl = g[1] }
+        out[#out + 1] = e
+        byId[id] = e
+      end
+      e.fdb = g
+    end
+  end
+  -- boss drops players saw in Forever (ForeverDB; e.fdbDrop: { item level, required level, dungeon, boss, chance, kills })
+  for id, d in pairs(W.HasDrops() and PW.FDB.DROPS or {}) do
+    if not (level > 0 and farFrom(d[1] or 0, level)) then
+      local e = byId[id]
+      if not e then
+        e = { id = id, req = d[2] or 0, ilvl = d[1] }
+        out[#out + 1] = e
+        byId[id] = e
+      end
+      e.fdbDrop = d
     end
   end
   index, indexLevel = out, level
@@ -206,13 +237,15 @@ end
 local function questSource(N, Q, q, m)
   if questDone(q) then return nil end
   local req = get(Q, q, "requiredLevel") or 0
-  if req > m.level + SOON then return nil end
+  -- a quest you can't pick up within one level isn't shown; one level away shows greyed (user 2026-12-06: a level
+  -- 42 quest from level 38 ranked number 1 for her, with nothing on the row saying so)
+  if req > m.level + 1 then return nil end
   if not raceOK(get(Q, q, "requiredRaces"), m) or not classOK(get(Q, q, "requiredClasses"), m) then return nil end
   for _, x in ipairs(get(Q, q, "exclusiveTo") or {}) do if questDone(x) then return nil end end
   local name = get(Q, q, "name")
   if not name then return nil end
   local src = { kind = "quest", quest = q, name = name, level = get(Q, q, "questLevel"), req = req, inLog = inLog(q),
-    before = before(Q, q) }
+    before = before(Q, q), classic = true }
   local by = get(Q, q, "startedBy") or {}
   for _, npc in ipairs(by[1] or {}) do
     local place = placeOf(get(N, npc, "spawns"))
@@ -235,13 +268,30 @@ local function questSource(N, Q, q, m)
   return src
 end
 
+-- a ForeverDB vendor friendly to you selling it, cheapest first (the line is sorted by price), and how many in all
+local function fdbVendor(e, m)
+  local g, V = e.fdb, PW.FDB and PW.FDB.VENDORS
+  if not (g and V) then return nil, 0 end
+  local mine = m.f == "H" and "Horde" or "Alliance"
+  local found, n = nil, 0
+  for i = 3, #g - 1, 2 do
+    local v = V[g[i]]
+    if v and (v[3] == mine or v[3] == "both") then
+      n = n + 1
+      found = found or { kind = "vendor", npc = g[i], price = g[i + 1], name = v[1], title = v[2], map = v[4], x = v[5],
+        y = v[6], zone = v[7], fdb = true }
+    end
+  end
+  return found, n
+end
+
 local function vendorSource(N, npc, m)
   local friendly = get(N, npc, "friendlyToFaction")
   if type(friendly) ~= "string" or not friendly:find(m.f, 1, true) then return nil end
   local place = placeOf(get(N, npc, "spawns"))
   if not place then return nil end
   return { kind = "vendor", npc = npc, name = get(N, npc, "name"), title = get(N, npc, "subName"),
-    map = place.map, x = place.x, y = place.y, zone = place.zone }
+    map = place.map, x = place.x, y = place.y, zone = place.zone, classic = true }
 end
 
 -- near your level: QuestieDB has required level 0 for many items (Chausses of Westfall: 0, item level 24), so the
@@ -262,7 +312,8 @@ local function dropSource(N, npcs)
     local rank = get(N, npc, "rank") or 0
     if rank > 0 or #npcs == 1 then
       local spawns = get(N, npc, "spawns")
-      local src = { kind = "drop", npc = npc, name = get(N, npc, "name"), rank = RANKS[rank], level = get(N, npc, "maxLevel") }
+      local src = { kind = "drop", npc = npc, name = get(N, npc, "name"), rank = RANKS[rank], level = get(N, npc, "maxLevel"),
+        classic = true }
       for areaId in pairs(type(spawns) == "table" and spawns or {}) do
         local dg = dungeonOf(areaId)
         if dg then
@@ -280,26 +331,61 @@ local function dropSource(N, npcs)
   end
 end
 
+-- a boss drop players saw in Forever (ForeverDB): the boss, its dungeon, the drop chance and the kills it rests on; the
+-- dungeon's entrance from QuestieDB when it's installed and knows the dungeon (by name; Forever's new ones it doesn't)
+-- names differ a little ("Deadmines" / "The Deadmines", "Stormwind Stockade" / "The Stockade"): compared without "the",
+-- case or punctuation, then one name inside the other
+local entranceByName
+local function plain(n) return (n:lower():gsub("^the ", ""):gsub("[^%a]", "")) end
+local function entrance(name)
+  if entranceByName == nil then
+    entranceByName = {}
+    local p = zoneData()
+    for _, d in pairs(type(p and p.dungeons) == "table" and p.dungeons or {}) do
+      local loc = type(d[4]) == "table" and d[4][1]
+      if type(d[1]) == "string" and loc then entranceByName[plain(d[1])] = { map = uiMapOf(loc[1]), x = loc[2], y = loc[3] } end
+    end
+  end
+  local k = plain(name)
+  if entranceByName[k] then return entranceByName[k] end
+  for n, at in pairs(entranceByName) do
+    if #n >= 6 and #k >= 6 and (n:find(k, 1, true) or k:find(n, 1, true)) then return at end
+  end
+end
+local function fdbDropSource(e)
+  local d = e.fdbDrop
+  local dg = d and PW.FDB.DUNGEONS and PW.FDB.DUNGEONS[d[3]]
+  if not dg then return nil end
+  local src = { kind = "drop", name = d[4], rank = "boss", dungeon = dg[1], raid = dg[2] == "raid" or nil,
+    dungeonLevels = dg[3] and { dg[3], dg[4] } or nil, chance = d[5], kills = d[6], fdb = true }
+  local at = entrance(dg[1])
+  if at and at.map then src.map, src.x, src.y, src.zone, src.classicPlace = at.map, at.x, at.y, mapName(at.map), true end
+  return src
+end
+
 -- where you can get this item, among the kinds ticked in settings (want: { quest, vendor, drop }): a quest you can
 -- still do first (it's free), then a friendly vendor, then a drop; nil if none. others = how many more places.
 local function findSource(e, m, want)
   local _, N, Q = dbs()
-  if not N then return nil end
   local found, n = nil, 0
-  if want.quest then
+  if want.quest and N then
     for _, q in ipairs(e.quests or {}) do
       local s = questSource(N, Q, q, m)
       if s then n = n + 1; found = found or s end
     end
   end
   if want.vendor then
-    for _, npc in ipairs(e.vendors or {}) do
-      local s = vendorSource(N, npc, m)
-      if s then n = n + 1; found = found or s end
-    end
+    local s, k = fdbVendor(e, m)
+    if s then n = n + k; found = found or s end
   end
   if want.drop and not found then
-    local s = dropSource(N, e.drops)
+    -- a boss drop players saw in Forever first; else QuestieDB's named mobs out in the world (its dungeon lines are
+    -- Classic loot: ForeverDB's seen-in-Forever loot covers the dungeons)
+    local s = fdbDropSource(e)
+    if not s and N then
+      s = dropSource(N, e.drops)
+      if s and s.dungeon then s = nil end
+    end
     if s then n = n + 1; found = s end
   end
   if found then found.others = n - 1 end
@@ -321,12 +407,16 @@ end
 function W.Forget() memo, memoKey = {}, nil end
 
 -- where to look for upgrades, per character (settings: "Where to look"): the Auction House on by default; vendors and
--- quests too when QuestieDB is there; drops off until ticked. Without QuestieDB only the Auction House counts.
+-- quests too when QuestieDB is there; drops off until ticked. Without QuestieDB: the Auction House, vendors and boss
+-- drops (both bundled from ForeverDB).
+-- Vendors: ForeverDB's bundled vendors (user 2026-12-05), for every player, QuestieDB or not; QuestieDB's own vendor lists
+-- (Classic data with no prices) aren't used.
 function W.Sources()
   local cd = PW:CharData()
   local s = cd.sources or { ah = true, vendor = true, quest = true, drop = false }
   local has = W.Available()
-  return { ah = s.ah ~= false, vendor = has and s.vendor == true, quest = has and s.quest == true, drop = has and s.drop == true }
+  return { ah = s.ah ~= false, vendor = W.HasVendors() and s.vendor == true, quest = has and s.quest == true,
+    drop = (has or W.HasDrops()) and s.drop == true }
 end
 function W.SetSources(s)
   PW:CharData().sources = { ah = s.ah == true, vendor = s.vendor == true, quest = s.quest == true, drop = s.drop == true }
@@ -338,9 +428,10 @@ end
 -- the short line under an option: "Vendor: Kurdram Stonehammer, Ironforge"
 function W.Short(src)
   local where = src.zone and (", " .. src.zone) or ""
-  if src.kind == "vendor" then return "Vendor: " .. (src.name or "?") .. where end
-  if src.kind == "drop" then return "Drop: " .. (src.name or "?") .. (src.dungeon and (", " .. src.dungeon) or where) end
-  return "Quest: " .. (src.name or "?") .. where
+  local mark = src.classic and (" " .. PW.CLASSIC_ICON) or ""   -- (a Forever drop with a Classic entrance: in its tooltip only)
+  if src.kind == "vendor" then return "Vendor: " .. (src.name or "?") .. where .. mark end
+  if src.kind == "drop" then return "Drop: " .. (src.name or "?") .. (src.dungeon and (", " .. src.dungeon) or where) .. mark end
+  return "Quest: " .. (src.name or "?") .. where .. mark
 end
 
 -- "  (42, 66)" for a place on the map, or ""
@@ -357,12 +448,18 @@ function W.Describe(src, marked)
     title = "Dropped by " .. (src.name or "a creature")
     lines[#lines + 1] = ((src.level and ("Level " .. src.level .. " ")) or "") .. (src.rank or "creature")
       .. (src.dungeon and (" in " .. src.dungeon) or "")
-    lines[#lines + 1] = (src.dungeon and "Entrance: " or "") .. (src.zone or "location unknown") .. coords(src)
-    lines[#lines + 1] = "Drop chance isn't known."
+      .. (src.dungeonLevels and (" (" .. (src.raid and "raid, " or "") .. "levels " .. src.dungeonLevels[1] .. "-" .. src.dungeonLevels[2] .. ")") or "")
+    if src.zone or not src.fdb then
+      lines[#lines + 1] = (src.dungeon and "Entrance: " or "") .. (src.zone or "location unknown") .. coords(src)
+    end
+    lines[#lines + 1] = src.chance and ("Drop chance " .. src.chance .. "%" .. (src.kills and (", from " .. src.kills .. " kills seen in WoW Forever") or "") .. ".")
+      or "Drop chance isn't known."
+    if src.fdb then lines[#lines + 1] = "|cff9d9d9dDrop data from ForeverDB.net (https://foreverdb.net)|r" end
   elseif src.kind == "vendor" then
     title = "Sold by " .. (src.name or "a vendor")
     lines[#lines + 1] = (src.title and (src.title .. ", ") or "") .. (src.zone or "location unknown") .. (src.map and coords(src) or "")
-    lines[#lines + 1] = "The price shows at the vendor."
+    lines[#lines + 1] = src.price and ("Costs " .. PW.W.money(src.price) .. ", before any reputation discount.") or "The price shows at the vendor."
+    if src.fdb then lines[#lines + 1] = "|cff9d9d9dVendor data from ForeverDB.net (https://foreverdb.net)|r" end
   else
     title = "Quest reward: " .. (src.name or "a quest")
     if src.level then
@@ -377,6 +474,8 @@ function W.Describe(src, marked)
     end
     if src.before and #src.before > 0 then lines[#lines + 1] = "|cffffd100Do these first:|r " .. table.concat(src.before, ", ") end
   end
+  if src.classic then lines[#lines + 1] = PW.CLASSIC_NOTE
+  elseif src.classicPlace then lines[#lines + 1] = "|cff9d9d9d" .. PW.CLASSIC_ICON .. " Entrance from Classic data: should match Forever, not yet confirmed.|r" end
   if (src.others or 0) > 0 then lines[#lines + 1] = "|cff9d9d9d(also " .. src.others .. " other place" .. (src.others == 1 and "" or "s") .. ")|r" end
   if src.map then
     lines[#lines + 1] = marked and "Click to take the pin off your map." or
@@ -388,7 +487,7 @@ end
 
 ---------------------------------------------------------------------------
 -- a recipe's pattern (plans, formula...) and a vendor selling it (2026-12-04: the professions page shows "Buy pattern"
--- with a waypoint). QuestieDB has no prices: those are seen at vendors (PW.VendorPrice).
+-- with a waypoint). No prices: QuestieDB has none. ForeverDB's vendor (PW.PatternVendor, bundled) comes first when it has one.
 ---------------------------------------------------------------------------
 local PREFIX = { Tailoring = "Pattern", Leatherworking = "Pattern", Blacksmithing = "Plans", Alchemy = "Recipe",
   Cooking = "Recipe", Enchanting = "Formula", Engineering = "Schematic", ["First Aid"] = "Manual" }
@@ -422,29 +521,6 @@ function W.Pattern(prof, recipeName)
   return out
 end
 
--- what vendors charge, as seen at them (any vendor you open: every item it sells, per item)
-local function recordPrices()
-  local n = call(GetMerchantNumItems) or 0
-  if n == 0 then return end
-  PathwayDB.vendorPrices = PathwayDB.vendorPrices or {}
-  local mf = rawget(_G, "C_MerchantFrame")
-  for i = 1, n do
-    local link = call(GetMerchantItemLink, i)
-    local id = link and tonumber(link:match("item:(%d+)"))
-    local price, qty
-    if mf and type(mf.GetItemInfo) == "function" then
-      local ok, info = pcall(mf.GetItemInfo, i)
-      if ok and type(info) == "table" then price, qty = info.price, info.stackCount end
-    end
-    if not price then
-      local _, _, p, q = call(GetMerchantItemInfo, i)
-      price, qty = p, q
-    end
-    if id and price and price > 0 then PathwayDB.vendorPrices[id] = math.floor(price / math.max(1, qty or 1) + 0.5) end
-  end
-end
-PW:On("MERCHANT_SHOW", function() pcall(recordPrices) end)
-function PW.VendorPrice(id) return PathwayDB and PathwayDB.vendorPrices and PathwayDB.vendorPrices[id] end
 
 ---------------------------------------------------------------------------
 -- a profession trainer to go to (2026-12-04: "Train Artisan" gets a waypoint). QuestieDB's NPC titles say which
@@ -455,7 +531,93 @@ local TRAINER_WORD = { Tailoring = "Tailor", Leatherworking = "Leatherwork", Bla
   Enchanting = "Enchant", Engineering = "Engineer", Cooking = "Cook", ["First Aid"] = "First Aid", Herbalism = "Herbalis",
   Mining = "Min", Skinning = "Skinn" }
 local trainers = {}
-function W.Trainer(prof)
+-- who teaches the rank you train at this cap (75 Journeyman, 150 Expert, 225 Artisan): ForeverDB's rank trainers with
+-- their places (Data_RankTrainers.lua, 0.35.8; was Wowhead Forever's "Taught by", 0.34.8; 2026-12-06: the QuestieDB
+-- title guess below sent the user to Georgio Bolero, "Artisan Tailor", who teaches Expert only). Friendly to you; one
+-- players saw teach the rank first, then one on your map.
+-- a trainer's rank from their title (Apprentice 1 .. Master 5; a title with no rank word in the middle), and the rank
+-- a cap is learned at (user 2026-12-06: Minor Mana Potion, learned at 25, named Ainethil the Artisan Alchemist, the
+-- first of everyone who teaches Apprentice; it was the Journeyman who taught it). Among trainers otherwise alike, the
+-- one whose rank is closest above what's needed: the Journeyman for early recipes, an Artisan only where it takes one.
+local TITLE_RANK = { Apprentice = 1, Journeyman = 2, Expert = 3, Artisan = 4, Master = 5, Grand = 5 }
+-- capital cities: among trainers otherwise alike, one in a city (not Dustwallow Marsh for an early rank)
+local CITY = { [1453] = true, [1455] = true, [1457] = true, [1454] = true, [1456] = true, [1458] = true }
+local function titleRank(title)
+  for w in tostring(title or ""):gmatch("%a+") do if TITLE_RANK[w] then return TITLE_RANK[w] end end
+  return 3
+end
+W.TitleRank = titleRank
+W.CITY = CITY
+-- need: the lowest rank on the list (who teaches it: Journeyman rank is taught by Expert Alchemists in Forever)
+local function rankFit(title, need)
+  local have = titleRank(title)
+  if have < need then return 0 end
+  return (6 - (have - need)) / 12   -- 0.5 for the lowest who teach it, less the further above; under 1 so seen/here decide
+end
+
+local function rankTrainer(prof, cap)
+  local list = PW.RANK_TRAINERS and PW.RANK_TRAINERS[prof] and PW.RANK_TRAINERS[prof][cap]
+  if not list then return nil end
+  local _, N = dbs()
+  local m = me(call(UnitLevel, "player") or 0)
+  local here = call(C_Map and C_Map.GetBestMapForUnit, "player")
+  local best, bestScore
+  local need = 5
+  for _, t in ipairs(list) do
+    if (t[2] == "B" or t[2] == m.f) and t[4] and t[4] ~= "" then need = math.min(need, titleRank(t[4])) end
+  end
+  for _, t in ipairs(list) do
+    if t[2] == "B" or t[2] == m.f then
+      local src
+      if t[5] then
+        src = { npc = t[1], name = t[3] ~= "" and t[3] or nil, title = t[4] ~= "" and t[4] or nil, map = t[5], x = t[6],
+          y = t[7], zone = t[8], fdb = true, seen = t[9], classic = not t[9] or nil }
+      elseif N then   -- no place seen in Forever: QuestieDB's, if it's installed
+        local place = placeOf(get(N, t[1], "spawns"))
+        if place then
+          src = { npc = t[1], name = (t[3] ~= "" and t[3]) or get(N, t[1], "name"), title = get(N, t[1], "subName"),
+            map = place.map, x = place.x, y = place.y, zone = place.zone, classic = true }
+        end
+      end
+      if not src and t[3] and t[3] ~= "" and t[8] then
+        -- a name and zone but no map point (Annora, inside Uldaman: Wowhead Forever): said, without a waypoint
+        src = { npc = t[1], name = t[3], title = t[4] ~= "" and t[4] or nil, zone = t[8] }
+      end
+      if src then
+        local score = (src.seen and 4 or 0) + (src.map == here and 2 or 0) + (src.title and 1 or 0) + rankFit(src.title, need)
+          + (CITY[src.map] and 0.05 or 0)
+        if not best or score > bestScore then best, bestScore = src, score end
+      end
+    end
+  end
+  if best then best.kind, best.taught = "trainer", true end
+  return best or false
+end
+
+-- a quest's giver and where, from QuestieDB when it's installed (read in game only): for quests ForeverDB knows but
+-- hasn't seen the giver of in Forever (route audit 2026-12-06: the Imperial Plate quests in Tanaris)
+function W.QuestGiver(q)
+  local _, N, Q = dbs()
+  if not (N and Q and q) then return nil end
+  local by = get(Q, q, "startedBy") or {}
+  for _, npc in ipairs(by[1] or {}) do
+    local place = placeOf(get(N, npc, "spawns"))
+    if place then return { giver = get(N, npc, "name"), map = place.map, x = place.x, y = place.y, zone = place.zone, classic = true } end
+  end
+end
+
+-- what a rank costs at the trainer, as players saw it in Forever (ForeverDB), or nil
+function W.RankCost(prof, cap)
+  local r = PW.RANK_TRAINERS and PW.RANK_TRAINERS[prof] and PW.RANK_TRAINERS[prof][cap]
+  return r and r.cost or nil
+end
+
+function W.Trainer(prof, cap)
+  if cap and PW.RANK_TRAINERS and PW.RANK_TRAINERS[prof] and PW.RANK_TRAINERS[prof][cap] then
+    local k = prof .. ":" .. cap .. ":" .. tostring(call(UnitFactionGroup, "player"))   -- (by faction: the route audit plans both)
+    if trainers[k] == nil then trainers[k] = rankTrainer(prof, cap) end
+    return trainers[k] or nil
+  end
   if trainers[prof] ~= nil then return trainers[prof] or nil end
   local _, N = dbs()
   local word = TRAINER_WORD[prof]
@@ -474,7 +636,7 @@ function W.Trainer(prof)
       end
     end
   end
-  if best then best.kind = "trainer" end
+  if best then best.kind = "trainer" end   -- (vendorSource: QuestieDB's, so marked Classic)
   trainers[prof] = best or false
   return best
 end

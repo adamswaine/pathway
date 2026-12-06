@@ -1,8 +1,9 @@
 ## Interface: 16001
 ## Title: Pathway
 ## Notes: Gear upgrades for your build and profession levelling and money makers, worked out in game. /pw
-## Version: 0.26.2
+## Version: 0.37.25
 ## X-License: GPL-3.0-or-later
+## IconTexture: Interface\AddOns\Pathway\Media\Pathway
 ## OptionalDeps: Auctionator, CraftProfit, QuestieDB, ForeverCore
 ## SavedVariables: PathwayDB
 
@@ -12,6 +13,12 @@ Scan.lua
 Sources.lua
 Builds.lua
 Data_Recipes.lua
+Data_ForeverDB.lua
+Data_QuestReqs.lua
+Data_Zones.lua
+Data_PatternReqs.lua
+Data_RankTrainers.lua
+Owned.lua
 Gear.lua
 Professions.lua
 Gathering.lua

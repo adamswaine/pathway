@@ -277,7 +277,7 @@ PW.ACTIVITIES = {
 -- weight, for the schools the spec casts (Pathway's estimate, 2026-12-04; Paladins' Seal of Righteousness is Holy)
 PW.SCHOOLS = {
   -- Arcane 0.75: an Arcane mage still casts Frostbolt (After Action's one fight with spell data, 2026-12-03: 34% of
-  -- the character's damage was Frostbolt); at 1.0 a hat with only 19 Arcane damage beat 9 Int + 9 Sta (user, 2026-12-04)
+  -- Balfazar's damage was Frostbolt); at 1.0 a hat with only 19 Arcane damage beat 9 Int + 9 Sta (user, 2026-12-04)
   MAGE = { arcane = { arcane = 0.75 }, fire = { fire = 1 }, frost = { frost = 1 }, aoe = { frost = 0.5, arcane = 0.5 } },
   WARLOCK = { aff = { shadow = 1 }, demo = { shadow = 1 }, destro = { shadow = 1, fire = 0.5 } },
   PRIEST = { shadow = { shadow = 1 }, holy = { holy = 0.5 }, disc = { holy = 0.5 } },

@@ -15,17 +15,22 @@ PW.GATHER = {
       { 115, 170, "Hillsbrad Foothills, Wetlands or Stonetalon Mountains", { 2453, 3355, 3356, 3357 } },
       { 170, 205, "Stranglethorn Vale or Arathi Highlands", { 3818, 3821, 3358 } },
       { 205, 225, "Alterac Mountains, Tanaris or Searing Gorge", { 3819, 4625, 8831 } },
-      { 225, 300, "Wowhead has no zone route past 225 yet", { 8836, 8838, 8839, 8845, 8846 } },
+      { 225, 300, "Wowhead has no zone route past 225 yet", { 8836, 8838, 8839, 8845, 8846 }, fdb = true },
     },
   },
+  -- what you catch per band: Wowhead Forever's zone fishing tables (2026-12-05), the most caught first: starter zones
+  -- (Elwynn Forest, Durotar), a capital (Stormwind City), Dustwallow Marsh, Tanaris
   Fishing = {
-    source = "Wowhead Forever fishing overview (Nodge, updated 2026-11-24)",
+    see = "you catch",
+    source = "Wowhead Forever fishing overview (Nodge, updated 2026-11-24); catches from Wowhead Forever's zone fishing tables",
     tip = "Every fish caught is a skill point, wherever you fish; lures and a better pole mean fewer misses.",
     bands = {
-      { 1, 75, "Any starter zone (a Shiny Bauble helps until 25)" },
-      { 75, 150, "Any capital city; train Journeyman at 75" },
-      { 150, 225, "Buy Expert Fishing - The Bass and You from Old Man Heming (Booty Bay) at 150, then Dustwallow Marsh or any city" },
-      { 225, 300, "Artisan: Nat Pagle's quest in Dustwallow Marsh (needs level 35); 300 catches everything in Tanaris" },
+      -- zones only, like the other gathering professions; how to learn each rank is its own line, at the cap
+      -- (user 2026-12-05: "buy Expert Fishing" showed under every fish, though it was learned long ago)
+      { 1, 75, "Any starter zone (a Shiny Bauble helps until 25)", { 6291, 6303, 6289 } },
+      { 75, 150, "Any capital city", { 6289, 6308, 6291, 6361, 6358 } },
+      { 150, 225, "Dustwallow Marsh or any city", { 6362, 8365, 6308, 4603, 6359, 6358 } },
+      { 225, 300, "Tanaris (at 300 you catch everything there)", { 4603, 6359, 13422, 6362, 13754, 7973 } },
     },
   },
   -- zones per band from the guide; the leathers per band are worked out from the guide's skinnable mob levels
@@ -40,7 +45,7 @@ PW.GATHER = {
       { 75, 125, "The Barrens, Loch Modan or Darkshore", { 2318, 783, 2319, 249427 } },
       { 125, 175, "Ashenvale, Duskwood, Hillsbrad Foothills or Wetlands (bears and lions in central Hillsbrad)", { 2319, 4232, 4234, 249427, 249428 } },
       { 175, 225, "Arathi Highlands, Stranglethorn Vale or Thousand Needles (raptors around Refuge Point)", { 4234, 4235, 4304, 8167, 249427, 249428, 249429 } },
-      { 225, 300, "Wowhead has no zone route past 225 yet", { 4304, 8169, 8154, 8170, 8171, 249427, 249428, 249429 } },
+      { 225, 300, "Wowhead has no zone route past 225 yet", { 4304, 8169, 8154, 8170, 8171, 249427, 249428, 249429 }, fdb = true },
     },
   },
   -- veins, zones and what each vein gives (ore, stone, gems, Forever's Scarce materials) from the guide, with its item ids
@@ -53,11 +58,45 @@ PW.GATHER = {
       { 65, 125, "Ashenvale, Redridge Mountains, The Barrens or Thousand Needles (Tin from 65, Silver from 75)", { 2771, 2775, 2836, 1206, 1210, 249391 } },
       { 125, 175, "Arathi Highlands, Desolace, Stranglethorn Vale or Thousand Needles (Iron from 125, Gold from 155)", { 2772, 2776, 2838, 1529, 1705, 249391, 249425 } },
       { 175, 225, "Azshara, Tanaris or The Hinterlands (Mithril from 175)", { 3858, 2776, 7912, 3864, 7909, 249425 } },
-      { 225, 300, "Wowhead has no zone route past 225 yet (Truesilver 230, Thorium 245)", { 7911, 10620, 12365, 7910, 12363, 248815 } },
+      { 225, 300, "Wowhead has no zone route past 225 yet (Truesilver 230, Thorium 245)", { 7911, 10620, 12365, 7910, 12363, 248815 }, fdb = true },
     },
   },
 }
 PW.GATHER_KNOWN = { Herbalism = true, Fishing = true, Mining = true, Skinning = true }
+
+-- past 225, where Wowhead Forever's guides stop (0.35.9, ForeverDB audit 2026-12-06): ForeverDB's best zones for each
+-- skill range (PW.FDB.GATHER: the most nodes or beasts you can gather there; spawns are Classic data until players
+-- see them in Forever). A band marked fdb is split at ForeverDB's range edges, each part with its zones; the band's
+-- items and its note in brackets stay.
+local function fdbBands(prof, b)
+  local ranges = PW.FDB and PW.FDB.GATHER and PW.FDB.GATHER[prof]
+  if not ranges then return { b } end
+  local note = b[3]:match("%b()")
+  local out = {}
+  for _, r in ipairs(ranges) do
+    local lo, hi = math.max(b[1], r[1]), math.min(b[2], r[2])
+    if hi > lo then
+      local zones = {}
+      for i = 3, #r do zones[#zones + 1] = r[i] end
+      local text = #zones > 1 and (table.concat(zones, ", ", 1, #zones - 1) .. " or " .. zones[#zones]) or (zones[1] or "?")
+      out[#out + 1] = { lo, hi, text .. (note and (" " .. note) or ""), b[4], fdb = true }
+    end
+  end
+  return #out > 0 and out or { b }
+end
+for prof, g in pairs(PW.GATHER) do
+  local bands, split = {}, false
+  for _, b in ipairs(g.bands) do
+    if b.fdb then
+      for _, nb in ipairs(fdbBands(prof, b)) do bands[#bands + 1] = nb end
+      split = true
+    else bands[#bands + 1] = b end
+  end
+  g.bands = bands
+  if split and PW.FDB and PW.FDB.GATHER and PW.FDB.GATHER[prof] then
+    g.source = g.source .. "; past 225: ForeverDB.net's best zones (Classic spawn counts until seen in Forever)"
+  end
+end
 
 -- the band for a skill, and the next one
 function PW.GatherBands(prof, rank)

@@ -124,10 +124,15 @@ end
 local srcBox = box(steps, "Where to look", -218, 72)
 local SOURCES = {
   { key = "ah", label = "Auction House", icon = "INV_Misc_Coin_01", tip = "Gear listed on the Auction House, from your last scan." },
-  { key = "vendor", label = "Vendors", icon = "INV_Misc_Bag_10", tip = "Gear sold by vendors friendly to you.", needs = true },
+  -- ForeverDB's vendors, bundled: no QuestieDB needed (user 2026-12-05)
+  { key = "vendor", label = "Vendors", icon = "INV_Misc_Bag_10",
+    tip = "Gear sold by vendors friendly to you, at their prices, as players saw them in WoW Forever. Vendor data from ForeverDB.net (https://foreverdb.net).",
+    off = function() return not PW.World.HasVendors() end, offTip = "Pathway's vendor data is missing." },
   { key = "quest", label = "Quests", icon = "INV_Misc_Book_08", tip = "Quest rewards from quests you can still do.", needs = true },
+  -- boss drops: ForeverDB's dungeon loot, bundled (0.36.0); QuestieDB adds named mobs out in the world
   { key = "drop", label = "Drops", icon = "INV_Misc_Bone_HumanSkull_01",
-    tip = "Gear dropped by bosses and named mobs (not random world drops; drop chances aren't known).", needs = true },
+    tip = "Gear dungeon bosses drop, as players saw it drop in WoW Forever, with the drop chance (data from ForeverDB.net, https://foreverdb.net). With QuestieDB, named mobs out in the world too (no drop chances).",
+    off = function() return not (PW.World.HasDrops() or PW.World.Available()) end, offTip = "Pathway's drop data is missing." },
 }
 local srcBtns = {}
 for i, so in ipairs(SOURCES) do
@@ -137,14 +142,15 @@ for i, so in ipairs(SOURCES) do
   b:SetScript("OnClick", function(self) PW.pick.sources[self.so.key] = self:GetChecked() and true or nil; PW:Refresh() end)
   b:SetScript("OnEnter", function(self)
     local tip = { self.so.label, self.so.tip }
-    if self.so.needs and not PW.World.Available() then tip[#tip + 1] = WARN .. "Needs QuestieDB, which comes with Questie. Install Questie to use this.|r" end
+    if self.so.off and self.so.off() then tip[#tip + 1] = WARN .. self.so.offTip .. "|r"
+    elseif self.so.needs and not PW.World.Available() then tip[#tip + 1] = WARN .. "Needs QuestieDB, which comes with Questie. Install Questie to use this.|r" end
     showTip(self, tip)
   end)
   b:SetScript("OnLeave", hideTip)
   srcBtns[i] = b
 end
 local srcNote = text(srcBox, "GameFontDisableSmall"); srcNote:SetPoint("TOPRIGHT", srcBox, "TOPRIGHT", -12, -10)
-srcNote:SetText("Vendors, quests and drops need QuestieDB (install Questie)")
+srcNote:SetText("Quests need QuestieDB (install Questie)")
 local prioBox = box(steps, "Stat priorities", -296, nil, 46)
 local prioLines = {}
 for i = 1, 4 do
@@ -289,10 +295,10 @@ local function paintPicker()
     else b:Hide() end
   end
   for _, b in ipairs(actBtns) do b:SetChecked(PW.pick.acts[b.key] and true or false) end
-  -- vendors, quests and drops need QuestieDB: greyed out without it
+  -- quests need QuestieDB: greyed out without it (vendors and drops are bundled)
   local has = PW.World.Available()
   for _, b in ipairs(srcBtns) do
-    local can = not b.so.needs or has
+    local can = (not b.so.needs or has) and not (b.so.off and b.so.off())
     b:SetChecked(can and PW.pick.sources[b.so.key] and true or false)
     b:SetEnabled(can)
     if b.label and b.label.SetTextColor then
@@ -374,35 +380,45 @@ function PW:Toggle(open)
 end
 
 ---------------------------------------------------------------------------
--- the Scan button on the Auction House: after the money display, past any other addon buttons there
+-- the Scan button on the Auction House: under its bottom-right corner, in the row of its own tabs (Buy, Sell...).
+-- 2026-12-05 (user screenshot): after the money display it sat over the buy page's bid boxes, which only show there.
 ---------------------------------------------------------------------------
 local ahBtn
-local function startsRightOf(child, anchor)
-  if not (child.IsShown and child:IsShown() and child.GetNumPoints) then return false end
-  for p = 1, (child:GetNumPoints() or 0) do
-    local _, rel, relPoint = child:GetPoint(p)
-    if rel == anchor and relPoint == "RIGHT" then return true end
-  end
-  return false
-end
 local function placeAHButton()
   local house = AuctionHouseFrame
   if not (ahBtn and house) then return end
-  local anchor = _G.CraftProfitScanButton or house.MoneyFrameBorder
   ahBtn:ClearAllPoints()
-  if not anchor then ahBtn:SetPoint("BOTTOMLEFT", house, "BOTTOMLEFT", 340, 4) return end
-  local ok, children = pcall(function() return { house:GetChildren() } end)
-  if ok then
-    for _ = 1, 4 do
-      local nextAnchor
-      for _, child in ipairs(children) do
-        if child ~= ahBtn and child ~= anchor and startsRightOf(child, anchor) then nextAnchor = child break end
+  ahBtn:SetPoint("TOPRIGHT", house, "BOTTOMRIGHT", -8, -2)
+end
+
+local recheckAt   -- the time a re-check of the greyed button is set for
+local function refreshAHButton()
+  if not ahBtn then return end
+  local p, phase = PW:ScanProgress()
+  if p then
+    ahBtn.bar:SetWidth(math.max(1, ((ahBtn:GetWidth() or 140) - 8) * p))
+    ahBtn.bar:Show()
+    local waited = PW:ScanWaited()
+    ahBtn:SetText(phase == "wait" and (waited and ("Waiting %d:%02d"):format(math.floor(waited / 60), waited % 60) or "Waiting...")
+      or ("%s %d%%"):format(phase == "read" and "Reading" or "Details", math.floor(p * 100)))
+    ahBtn:Enable()
+  else
+    ahBtn.bar:Hide()
+    ahBtn:SetText("Pathway Scan")
+    local wait = PW:ScanWait()
+    if wait then
+      ahBtn:Disable()
+      -- back when the 15 minutes are up
+      if C_Timer and recheckAt ~= wait then
+        recheckAt = wait
+        C_Timer.After(math.max(1, wait - time() + 1), function() recheckAt = nil; refreshAHButton() end)
       end
-      if not nextAnchor then break end
-      anchor = nextAnchor
+    else
+      ahBtn:Enable()
     end
   end
-  ahBtn:SetPoint("LEFT", anchor, "RIGHT", 8, 0)
+  -- an open tooltip follows along
+  if GameTooltip.IsOwned and GameTooltip:IsOwned(ahBtn) then ahBtn:GetScript("OnEnter")(ahBtn) end
 end
 
 function PW:AddAHButton()
@@ -412,6 +428,9 @@ function PW:AddAHButton()
     ahBtn:SetSize(140, 22)
     ahBtn:SetText("Pathway Scan")
     ahBtn:SetScript("OnClick", function() PW:StartScan() end)
+    -- greyed inside the game's 15 minutes, its tooltip saying when (user 2026-12-05: people don't see the chat), so
+    -- the tooltip has to work while it's disabled
+    if ahBtn.SetMotionScriptsWhileDisabled then ahBtn:SetMotionScriptsWhileDisabled(true) end
     -- the scan's progress as a bar filling the button (user 2026-12-05), its step and percent as the label
     ahBtn.bar = ahBtn:CreateTexture(nil, "ARTWORK", nil, 7)
     ahBtn.bar:SetPoint("TOPLEFT", 4, -4); ahBtn.bar:SetPoint("BOTTOMLEFT", 4, 4)
@@ -422,45 +441,49 @@ function PW:AddAHButton()
       GameTooltip:SetOwner(self, "ANCHOR_TOP")
       GameTooltip:AddLine("Pathway")
       if p then
-        GameTooltip:AddLine(PW:ScanState() or "Scanning", 1, 1, 1)
-        GameTooltip:AddLine("Stay at the Auction House until it says Scan done.", 1, .82, 0, true)
-        if phase == "details" then
-          GameTooltip:AddLine("Leaving now saves the scan as it is: every price is in, but " .. (left or 0)
-            .. " gear listings won't know their exact version (random suffixes like \"of the Owl\"), so a few gear upgrades may be missed.", .9, .9, .9, true)
+        -- one step at a time, in plain words (user 2026-12-05: simpler, and say what's happening)
+        local waited = PW:ScanWaited() or 0
+        if phase == "wait" then
+          GameTooltip:AddLine(("Step 1 of 3: waiting for the list  %d:%02d"):format(math.floor(waited / 60), waited % 60), 1, 1, 1)
+          -- (2026-12-05 probe: the list streams in during this step; Pathway reads it as it comes)
+          local got = PW:ScanReceived()
+          GameTooltip:AddLine("The Auction House is sending a list of every auction" .. ((got and got > 0)
+            and (" (" .. (BreakUpLargeNumbers and BreakUpLargeNumbers(got) or got) .. " so far)") or "") .. ". It can take up to "
+            .. "2 minutes when the server is busy, please don't exit the Auction House.", .9, .9, .9, true)
+        elseif phase == "read" then
+          GameTooltip:AddLine(("Step 2 of 3: reading every auction  %d%%"):format(math.floor(p / 0.6 * 100)), 1, 1, 1)
+          GameTooltip:AddLine("Pathway is going through the list for the cheapest price of each item.", .9, .9, .9, true)
+          GameTooltip:AddLine("Leaving now cancels the scan; your last prices stay.", .6, .6, .6, true)
         else
-          GameTooltip:AddLine("Leaving now stops the scan: nothing from it is saved and your previous prices stay. "
-            .. "The game allows a full scan about every 15 minutes, so you'd wait to try again.", .9, .9, .9, true)
+          GameTooltip:AddLine(("Step 3 of 3: loading gear details  %d left"):format(left or 0), 1, 1, 1)
+          GameTooltip:AddLine("Some gear came without saying which version it is (like \"of the Owl\"). Pathway is "
+            .. "waiting for the server to send those details.", .9, .9, .9, true)
+          GameTooltip:AddLine("Leaving now saves the scan with every price; only some gear versions would be missing.", .6, .6, .6, true)
         end
       else
-        GameTooltip:AddLine(scan and ("Last scan: " .. PW.ago(scan.at)) or "No scan yet", 1, 1, 1)
-        if scan and (scan.missed or 0) > 0 then
-          GameTooltip:AddLine(scan.missed .. " gear listings had no details then: their prices are in, their exact versions aren't.", .6, .6, .6, true)
+        -- short (user 2026-12-05: a lot to read): when, how long ago, what it's for
+        local wait = PW:ScanWait()
+        if wait then
+          GameTooltip:AddLine(("Next scan at %s (in %d min)"):format(date("%H:%M", wait),
+            math.max(1, math.ceil((wait - time()) / 60))), 1, .82, 0)
+          GameTooltip:AddLine("The game allows one full scan every 15 minutes.", .9, .9, .9, true)
         end
+        GameTooltip:AddLine(scan and ("Last scan: " .. PW.ago(scan.at)) or "No scan yet", 1, 1, 1)
+        -- Auctionator's prices only said when they're the newer ones in use
         local atr = PW:AuctionatorInfo()
-        if atr then GameTooltip:AddLine("Auctionator's scans are used too when they're newer (last: " .. PW.ago(atr) .. ").", .6, .6, .6, true) end
-        GameTooltip:AddLine("Scans the whole Auction House for gear upgrades and profession prices: about half a minute reading, "
-          .. "then up to two minutes loading gear details. Stay at the Auction House until it says Scan done. /pw shows them.", .6, .6, .6, true)
-        GameTooltip:AddLine("Leaving early: while reading, the scan stops and your previous prices stay; while loading details, "
-          .. "it's saved with every price but some gear without its exact version.", .6, .6, .6, true)
+        if atr and (not scan or atr > (scan.at or 0)) then
+          GameTooltip:AddLine("Using Auctionator's newer prices (" .. PW.ago(atr) .. ").", .6, .6, .6, true)
+        end
+        if not wait then
+          GameTooltip:AddLine("Scans every auction for gear upgrades and profession prices. Takes 2-3 minutes.", .6, .6, .6, true)
+        end
       end
       GameTooltip:Show()
     end)
     ahBtn:SetScript("OnLeave", hideTip)
-    PW:OnChange(function()
-      if not ahBtn then return end
-      local p, phase = PW:ScanProgress()
-      if p then
-        ahBtn.bar:SetWidth(math.max(1, ((ahBtn:GetWidth() or 140) - 8) * p))
-        ahBtn.bar:Show()
-        ahBtn:SetText(phase == "wait" and "Waiting..." or ("%s %d%%"):format(phase == "read" and "Reading" or "Details", math.floor(p * 100)))
-      else
-        ahBtn.bar:Hide()
-        ahBtn:SetText("Pathway Scan")
-      end
-      -- an open tooltip follows along
-      if GameTooltip.IsOwned and GameTooltip:IsOwned(ahBtn) then ahBtn:GetScript("OnEnter")(ahBtn) end
-    end)
+    PW:OnChange(refreshAHButton)
   end
+  refreshAHButton()
   placeAHButton()
   if C_Timer then C_Timer.After(0.2, placeAHButton) end
 end
