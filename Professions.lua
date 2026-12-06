@@ -358,45 +358,49 @@ end
 -- "On a budget" (user 2026-12-06: Alchemy 40-75 at 42g "seems crazy high" for a new player): the route is picked by
 -- what you pay up front; what you could sell (the Sell price option) is still shown, but doesn't pick the route
 -- (Within my gold plans the same way: what you can afford is what you pay now, not what you'd sell later)
--- Route mode (user 2026-12-06: one dropdown, not three checkboxes): "best" (the default), "simple", "budget" or
--- "afford", in PathwayDB.routeMode. The 0.37.14-0.37.23 checkboxes carry over once.
+-- Route mode (user 2026-12-06: "at its core the add on should by default try and work on a budget"): On a budget (the
+-- default), Within my gold, Big baller (was Best value: levels by making things to sell, can need thousands up front).
+-- PathwayDB.routeMode: nil (budget), "afford" or "big". Simplify is a separate tick (PathwayDB.routeSimple) that goes
+-- with any mode. Older saved choices carry over once: Best value was nil, so it becomes On a budget; Simple becomes On a
+-- budget with Simplify; the 0.37.14-0.37.23 checkboxes likewise.
 PW.ROUTE_MODES = {
-  { key = "best", label = "Best value",
-    tip = "The route that levels you for the least overall, counting what you get back selling what you make (see Sell "
-      .. "price options). It doesn't consider how much gold you need up front: a step can cost more to start and pay "
-      .. "for itself once you sell what it makes." },
-  { key = "simple", label = "Simple",
-    tip = "Fewer different crafts: keeps making one thing while it still levels you well, and when it changes, picks a "
-      .. "craft that stays useful longer. About half as many different crafts over a whole profession, for a little more gold." },
   { key = "budget", label = "On a budget",
-    tip = "The route that costs least to buy now. What you make is still priced, but selling it doesn't decide the route: "
-      .. "for when you don't have gold to spend first and sell later." },
+    tip = "The route that costs least to buy now. What you make is still priced (see Sell price options), but what it "
+      .. "might sell for doesn't pick the route." },
   { key = "afford", label = "Within my gold",
-    tip = "Only what your gold buys now: the route stops where it runs out (the last step cut to the crafts you can pay "
-      .. "for), and the shopping list has only that. Picks crafts like On a budget. As your gold grows, the route goes further." },
+    tip = "Picks crafts like On a budget, but only as far as your gold goes now: the route stops where it runs out (the "
+      .. "last step cut to the crafts you can pay for), and the shopping list has only that. As your gold grows, the route "
+      .. "goes further." },
+  { key = "big", label = "Big baller",
+    tip = "Levels by making things worth selling: the least overall once what you make is sold (see Sell price options). "
+      .. "It can need thousands of gold up front, and you only get it back if what you make sells." },
 }
 local ROUTE_MODE = {}
 for _, m in ipairs(PW.ROUTE_MODES) do ROUTE_MODE[m.key] = m end
 function PW.RouteMode()
   local db = PathwayDB
-  if not db then return ROUTE_MODE.best end
+  if not db then return ROUTE_MODE.budget end
   if db.routeMode == nil and (db.profAfford or db.profBudget or db.profSimple) then
-    db.routeMode = db.profAfford and "afford" or db.profBudget and "budget" or "simple"
+    db.routeMode = db.profAfford and "afford" or nil
+    if db.profSimple then db.routeSimple = true end
   end
   db.profAfford, db.profBudget, db.profSimple = nil, nil, nil
-  return ROUTE_MODE[db.routeMode] or ROUTE_MODE.best
+  if db.routeMode == "simple" then db.routeMode, db.routeSimple = nil, true
+  elseif db.routeMode == "budget" then db.routeMode = nil end
+  return ROUTE_MODE[db.routeMode] or ROUTE_MODE.budget
 end
 function PW.SetRouteMode(k)
   if PathwayDB and ROUTE_MODE[k] then
-    PathwayDB.routeMode = (k ~= "best") and k or nil
+    PathwayDB.routeMode = (k ~= "budget") and k or nil
     PathwayDB.profAfford, PathwayDB.profBudget, PathwayDB.profSimple = nil, nil, nil
   end
 end
-function PW.ProfBudget() local k = PW.RouteMode().key return k == "budget" or k == "afford" end
--- "Simple route" (user 2026-12-06: "suggesting like 4 crafts when one might be enough"): fewer changes of craft. The
--- current craft is kept while it still levels you at least 1 time in 3 and costs at most 3x the cheapest (or 3s a
--- point more); a change picks, among those near the cheapest, the one that stays useful longest (its grey highest)
-function PW.ProfSimple() return PW.RouteMode().key == "simple" end
+function PW.ProfBudget() return PW.RouteMode().key ~= "big" end
+-- Simplify (user 2026-12-06: "suggesting like 4 crafts when one might be enough"): fewer changes of craft. The current
+-- craft is kept while it still levels you at least 1 time in 3 and costs at most 3x the cheapest (or 3s a point more); a
+-- change picks, among those near the cheapest, the one that stays useful longest (its grey highest)
+function PW.ProfSimple() PW.RouteMode() return PathwayDB ~= nil and PathwayDB.routeSimple == true end
+function PW.SetSimple(on) if PathwayDB then PathwayDB.routeSimple = on and true or nil end end
 
 -- "Within my gold" (user 2026-12-06: even On a budget, a player was told to buy what she couldn't afford): the route as far
 -- as your gold goes now. Steps in order, each with its materials to buy and its recipe or pattern to learn; the step
@@ -705,7 +709,7 @@ end
 
 -- follow: { [skill point] = spell } a route the player is on (user 2026-12-05: keep showing it rather than jumping to
 -- a new one); its recipe is taken at each point it can still be made, the cheapest wherever it can't
-local function plan(recipes, market, prof, rank, target, need, follow, craftsBy)
+local function plan(recipes, market, prof, rank, target, need, follow, craftsBy, usedPts)
   local steps, cur = {}, nil
   local knownMemo, reach = {}, {}
   -- a recipe costs the same at every skill point: price it once per pass (was once per point: ~230 ms per route)
@@ -781,7 +785,10 @@ local function plan(recipes, market, prof, rank, target, need, follow, craftsBy)
             -- (one entry per recipe, reused at every point: only this point's are read)
             local e = ent[r]
             if not e then e = { r = r }; ent[r] = e end
-            e.per, e.ch, e.cost = c / ch + (lc > 0 and lc / math.max(1, r.colors[4] - s) or 0), ch, c
+            -- a pattern's price over the points it can still give, or (after a first pass) the points the route
+            -- really used it for (user 2026-12-06: a 151g Belt of the Archmage bought for 4 points)
+            local pts = (usedPts and usedPts[r]) or (r.colors[4] - s)
+            e.per, e.ch, e.cost = c / ch + (lc > 0 and lc / math.max(1, pts) or 0), ch, c
             cands[r.spell] = e
             if not best or e.per < best.per then best = e end
           end
@@ -849,11 +856,20 @@ function PW.Route(prof, rank, target, market, follow)
 end
 function PW._RouteWith(prof, recipes, rank, target, market, follow)
   local steps = plan(recipes, market, prof, rank, target, nil, follow)
+  -- the points each recipe was used for, kept from pass to pass (a pattern dropped keeps its count, so it isn't
+  -- brought back by the next pass and dropped again)
+  local usedPts = {}
   for _ = 1, 3 do
     -- how many of each recipe the last plan made, for the AH estimate's share (user 2026-12-06)
-    local craftsBy = {}
-    for _, st in ipairs(steps) do if st.r then craftsBy[st.r.spell] = (craftsBy[st.r.spell] or 0) + (st.crafts or 0) end end
-    steps = plan(recipes, market, prof, rank, target, needsOf(steps, prof), follow, craftsBy)
+    local craftsBy, pts = {}, {}
+    for _, st in ipairs(steps) do
+      if st.r then
+        craftsBy[st.r.spell] = (craftsBy[st.r.spell] or 0) + (st.crafts or 0)
+        pts[st.r] = (pts[st.r] or 0) + 1
+      end
+    end
+    for r, n in pairs(pts) do usedPts[r] = math.min(n, usedPts[r] or n) end
+    steps = plan(recipes, market, prof, rank, target, needsOf(steps, prof), follow, craftsBy, usedPts)
   end
   -- segments; a new one at each rank's cap (75, 150, 225), where its training comes first (user 2026-12-06: a
   -- preview from skill 1 crosses every cap)

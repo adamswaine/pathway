@@ -84,7 +84,7 @@ local inactiveBtns, inactiveHead = {}, nil
 -- by its title, for the profession shown
 local scrollAt, scrollProf, lastList = {}, nil, nil
 local setLines
-local addRouteBtn, profHead, profBox, measurer, unavailBox, creditFs, goldFs, modeBtn
+local addRouteBtn, profHead, profBox, measurer, unavailBox, creditFs, goldFs, modeBtn, stepBtn, simpleBox
 local waitingNames = false   -- an item name the game hadn't loaded yet: paint again when it arrives
 local TAB_KEY = "Pathway"
 -- Pathway's own icon, as on the Character window's tab (user 2026-12-05: the official logo; was a recipe book)
@@ -142,10 +142,42 @@ local function buildPage(pf)
   -- mode keeps its own saved route (PW.RouteKey).
   modeBtn = Widgets.button(page, 170, 22, "Route mode")
   modeBtn:SetPoint("LEFT", title, "RIGHT", 14, -1)
+  -- each mode with what it costs for the route on the page (user 2026-12-06: pick knowing the numbers): worked out when
+  -- the menu opens (two routes: On a budget and Within my gold pick the same crafts)
+  local function gold(c) return BreakUpLargeNumbers and BreakUpLargeNumbers(math.floor(c / 10000 + 0.5)) .. "g"
+    or (math.floor(c / 10000 + 0.5) .. "g") end
+  local function modeCosts()
+    local ctx = PW._routeCtx
+    if not ctx then return {} end
+    local was = PathwayDB.routeMode
+    local out = {}
+    for _, k in ipairs({ "budget", "big" }) do
+      PW.SetRouteMode(k)
+      local ok, rt = pcall(PW.Route, ctx.prof, ctx.rank, ctx.target, ctx.market)
+      if ok and rt then
+        local back = 0
+        for _, sg in ipairs(rt.segments) do back = back + (PW.SellBack(sg, ctx.prof, ctx.market) or 0) end
+        out[k] = { route = rt, up = rt.total + PW.RouteLearnCost(rt), back = back }
+      end
+    end
+    PathwayDB.routeMode = was
+    local b = out.budget
+    if b then
+      local cash = call(GetMoney) or 0
+      local _, reach = PW.AffordCut(b.route, ctx.prof, ctx.market, cash)
+      out.afford = { reach = reach, cash = cash }
+    end
+    return out
+  end
   local function modeItems()
     local out, cur = {}, PW.RouteMode().key
+    local costs = modeCosts()
     for _, m in ipairs(PW.ROUTE_MODES) do
-      out[#out + 1] = { text = m.label, checked = m.key == cur, tip = m.tip,
+      local c, note = costs[m.key], ""
+      if m.key == "budget" and c then note = gold(c.up)
+      elseif m.key == "big" and c then note = gold(c.up) .. " up front, " .. gold(c.back) .. " back if it all sells"
+      elseif m.key == "afford" and c then note = "your " .. gold(c.cash) .. (c.reach and (", to skill " .. c.reach) or "") end
+      out[#out + 1] = { text = m.label .. (note ~= "" and ("  " .. GREY .. note .. "|r") or ""), checked = m.key == cur, tip = m.tip,
         onClick = function() PW.SetRouteMode(m.key); PW.routeCache = nil; PW:PaintProfessions() end }
     end
     return out
@@ -159,6 +191,31 @@ local function buildPage(pf)
   modeBtn:SetScript("OnLeave", hideTip)
   modeBtn:Hide()
   PW._routeModeBtn = modeBtn   -- (for tests)
+  -- Next step only / Show all steps, beside Route mode (user 2026-12-06: was a button on a yellow note in the route);
+  -- set up each paint (the route's Level up view, not a preview)
+  -- Simplify: fewer different crafts, with any mode (user 2026-12-06: an option, not a mode of its own)
+  simpleBox = CreateFrame("CheckButton", nil, page, "UICheckButtonTemplate")
+  simpleBox:SetSize(24, 24)
+  simpleBox:SetPoint("LEFT", modeBtn, "RIGHT", 6, 0)
+  simpleBox.label = text(simpleBox, "GameFontNormalSmall"); simpleBox.label:SetPoint("LEFT", simpleBox, "RIGHT", 1, 0)
+  simpleBox.label:SetText("Simplify")
+  simpleBox:SetScript("OnClick", function(self)
+    PW.SetSimple(self:GetChecked()); PW.routeCache = nil; PW:PaintProfessions()
+  end)
+  simpleBox:SetScript("OnEnter", function(self)
+    showTip(self, { "Simplify", "Fewer different crafts: keeps making one thing while it still levels you well, and when "
+      .. "it changes, picks a craft that stays useful longer. About half as many different crafts over a whole profession, "
+      .. "for a little more gold. Works with any route mode." })
+  end)
+  simpleBox:SetScript("OnLeave", hideTip)
+  simpleBox:Hide()
+  PW._simpleBox = simpleBox   -- (for tests)
+  stepBtn = Widgets.button(page, 120, 22, "Show all steps")
+  stepBtn:SetPoint("LEFT", simpleBox.label, "RIGHT", 8, 0)
+  stepBtn:SetScript("OnClick", function(self) if self.onClick then self.onClick() end end)
+  stepBtn:SetScript("OnEnter", function(self) if self.tip then showTip(self, self.tip) end end)
+  stepBtn:SetScript("OnLeave", hideTip)
+  stepBtn:Hide()
 
   -- left: your professions
   profBox = Widgets.section(page, "Your professions")
@@ -1124,7 +1181,7 @@ local function paintProfessions()
   Widgets.setTabText(viewBtns[2], "Make profit", 130)
   if not p then
     setFit(profHead, "You have no professions yet. Visit a trainer in any capital city.")
-    unavailBox:Hide(); modeBtn:Hide()
+    unavailBox:Hide(); modeBtn:Hide(); stepBtn:Hide(); simpleBox:Hide()
     setLines({}); return
   end
   -- Show unavailable only when something is held back: at the cap, the next rank out of reach (crafting professions)
@@ -1134,6 +1191,9 @@ local function paintProfessions()
   local routed = (PW.profView or 1) == 1 and PW.RECIPES and PW.RECIPES[p.name] ~= nil
   modeBtn:SetShown(routed)
   modeBtn:SetText("Route mode: " .. PW.RouteMode().label)
+  simpleBox:SetShown(routed)
+  simpleBox:SetChecked(PW.ProfSimple())
+  stepBtn:Hide()   -- (the route below shows it when there's more than one step)
   unavailBox:SetChecked(PathwayDB.showUnavailable and true or false)
   local market = PW:PriceData()
   local prices = market and market.prices
@@ -1221,6 +1281,7 @@ local function paintProfessions()
     -- the route you're on stays (user 2026-12-05: "earlier she was told to make Barbaric Leggings, now she is told to
     -- buy a new pattern"): it's saved, re-priced from your skill and today's prices, and a cheaper one found since is
     -- offered beside it, to compare, rather than replacing it
+    PW._routeCtx = { prof = p.name, rank = p.rank, target = target, market = market }   -- (the mode menu's costs)
     local cd = PW:CharData()
     cd.routes = cd.routes or {}
     if p.unlearned and (not PW.routeCache or PW.routeCache.key ~= key) then
@@ -1301,14 +1362,14 @@ local function paintProfessions()
       rankDone[1] = true
     end
     if nextSg and (laterN > 0 or nextOnly) and not p.unlearned then
-      list[#list + 1] = { note = nextOnly and ("The next step only: %d more after it."):format(laterN)
-          or ("All %d steps, with what each needs below."):format(laterN + 1),
-        button = { text = nextOnly and "Show all steps" or "Next step only", on = nextOnly,
-          onClick = function() if nextOnly then PathwayDB.nextStepOnly = false else PathwayDB.nextStepOnly = nil end; PW:PaintProfessions() end,
-          tip = nextOnly and { "Next step only", "The Route and Shopping list show only the step you're on, and the totals are for "
-              .. "that step. Click to show the whole route again." }
-            or { "Next step only", "Show only the step you're on in the Route and Shopping list, with the totals for that step: "
-              .. "less to read. The rest of the route is kept: click again to see it all." } } }
+      -- (in the title line, beside Route mode: no note in the route, user 2026-12-06)
+      stepBtn:SetText(nextOnly and "Show all steps" or "Next step only")
+      stepBtn.onClick = function() if nextOnly then PathwayDB.nextStepOnly = false else PathwayDB.nextStepOnly = nil end; PW:PaintProfessions() end
+      stepBtn.tip = nextOnly and { "Next step only", ("The Route and Shopping list show only the step you're on (%d more after it), "
+          .. "and the totals are for that step. Click to show the whole route again."):format(laterN) }
+        or { "All steps", ("All %d steps, with what each needs. Click to show only the step you're on in the Route and Shopping "
+          .. "list, with the totals for that step: less to read. The rest of the route is kept."):format(laterN + 1) }
+      stepBtn:Show()
     end
     if saving > 0 and saved.dismissed ~= bestSig then
       list[#list + 1] = { note = ("A cheaper route turned up since you started this one: about %s less. Your route is shown below.")
