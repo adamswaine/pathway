@@ -1,4 +1,4 @@
--- Builds (spec/SPEC-pw-builds.md): what each class can wear, a spec per talent tree, and four activities. A build
+-- Builds (spec/SPEC-pw-builds.md): what each class can wear, a spec per talent tree, and four activities (AoE farming Mage only). A build
 -- is a spec plus an activity: Questing and Dungeons use the class's LEVELLING priority (Method.gg's Forever levelling
 -- guides, read 2026-12-04; only Shaman's is a full list, the rest is filled in and marked as Pathway's
 -- estimate), AoE farming leans on Stamina, Raiding (60) uses the spec's END-GAME priority (Method.gg's Forever class
@@ -260,7 +260,8 @@ PW.LEVELLING = {
   SHAMAN = { priority = "Agility > Strength > Stamina > Intellect (slow weapons)",
     w = { agi = 1.0, str = 0.8, ap = 0.4, sta = 0.65, int = 0.5, mdps = 5 }, source = LG .. ", 24 Nov 2026 (its own list)" },
 }
--- AoE farming sets: a class's own where known, else levelling with Stamina doubled
+-- AoE farming sets: only classes that really AoE farm in Forever get the activity (user 2026-12-06: a rogue was offered
+-- AoE farming, backed by nothing but levelling weights with Stamina doubled). Add a class here only from a Forever source.
 PW.AOE = {
   MAGE = { priority = "Stamina = Intellect > Spell Damage > Spirit (survive the pull, have the mana to finish it)",
     w = { sta = 1.0, int = 1.0, sp = 0.35, spi = 0.1 },
@@ -272,6 +273,12 @@ PW.ACTIVITIES = {
   { key = "aoe", name = "AoE farming", short = "AoE farm", hit = 0 },
   { key = "raid", name = "Raiding (level 60)", short = "Raid 60", hit = 1 },
 }
+-- the activities a class is offered: AoE farming only with its own set in PW.AOE
+function PW.ActivitiesFor(class)
+  local out = {}
+  for _, a in ipairs(PW.ACTIVITIES) do if a.key ~= "aoe" or PW.AOE[class or ""] then out[#out + 1] = a end end
+  return out
+end
 
 -- spell damage for one school (Arcane/Fire/Frost/... "Wrath" items) counts as this share of the build's Spell Damage
 -- weight, for the schools the spec casts (Pathway's estimate, 2026-12-04; Paladins' Seal of Righteousness is Holy)
@@ -309,13 +316,8 @@ function PW.BuildFor(class, specKey, actKey)
     src, w = spec, copy(spec.w)
   elseif actKey == "aoe" then
     local aoe = PW.AOE[class]
-    if aoe then src, w = aoe, copy(aoe.w)
-    else
-      w = copy(lv.w)
-      w.sta = (w.sta or 0.3) * 2 + 0.5
-      w.armor = 0.01
-      src = { priority = "Stamina first, then: " .. lv.priority, source = lv.source .. "; Stamina raised for big pulls (estimate)", unverified = true }
-    end
+    if not aoe then return nil end   -- (not offered to this class: PW.ActivitiesFor)
+    src, w = aoe, copy(aoe.w)
   else
     src, w = lv, copy(lv.w)
     -- the end-game hit weight, scaled for dungeons (none for questing)
@@ -399,7 +401,13 @@ function PW:ActiveBuilds()
   local cd = PW:CharData()
   local out = {}
   if not cd.spec then return out end
-  for _, act in ipairs(PW.ACTIVITIES) do
+  -- AoE farming ticked before it was Mage-only: dropped (Questing instead when it was the only one)
+  if cd.activities and cd.activities.aoe and not PW.AOE[class or ""] then
+    cd.activities.aoe = nil
+    if not next(cd.activities) then cd.activities.quest = true end
+    cd.builds = nil
+  end
+  for _, act in ipairs(PW.ActivitiesFor(class)) do
     if cd.activities and cd.activities[act.key] then
       local b = PW.BuildFor(class, cd.spec, act.key)
       if b then out[#out + 1] = { key = b.key, title = b.title, w = b.w, build = b } end

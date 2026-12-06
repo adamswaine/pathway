@@ -84,7 +84,7 @@ local inactiveBtns, inactiveHead = {}, nil
 -- by its title, for the profession shown
 local scrollAt, scrollProf, lastList = {}, nil, nil
 local setLines
-local addRouteBtn, profHead, profBox, measurer, unavailBox, creditFs, goldFs, modeBtn, stepBtn, simpleBox
+local addRouteBtn, profHead, profBox, measurer, unavailBox, creditFs, goldFs, modeBtn
 local waitingNames = false   -- an item name the game hadn't loaded yet: paint again when it arrives
 local TAB_KEY = "Pathway"
 -- Pathway's own icon, as on the Character window's tab (user 2026-12-05: the official logo; was a recipe book)
@@ -140,7 +140,7 @@ local function buildPage(pf)
   -- how the route is picked: one Route mode button and its menu, each mode explained in its tooltip (user 2026-12-06:
   -- was three checkboxes, Simple route / On a budget / Within my gold). Changing it re-plans the route you're on; each
   -- mode keeps its own saved route (PW.RouteKey).
-  modeBtn = Widgets.button(page, 170, 22, "Route mode")
+  modeBtn = Widgets.button(page, 90, 22, "Settings")
   modeBtn:SetPoint("LEFT", title, "RIGHT", 14, -1)
   -- each mode with what it costs for the route on the page (user 2026-12-06: pick knowing the numbers): worked out when
   -- the menu opens (two routes: On a budget and Within my gold pick the same crafts)
@@ -182,40 +182,31 @@ local function buildPage(pf)
     end
     return out
   end
+  -- Settings (user 2026-12-06: one button, its menu the Route part, then Simplify): was Route mode + a Simplify tick box
+  local function settingsItems()
+    local out = { { header = "Route" } }
+    for _, it in ipairs(modeItems()) do out[#out + 1] = it end
+    out[#out + 1] = { header = "Options" }
+    out[#out + 1] = { text = "Simplify", checked = PW.ProfSimple(),
+      tip = "Fewer different crafts: keeps making one thing while it still levels you well, and when it changes, picks a "
+        .. "craft that stays useful longer. About half as many different crafts over a whole profession, for a little more "
+        .. "gold. Works with any route.",
+      onClick = function() PW.SetSimple(not PW.ProfSimple()); PW.routeCache = nil; PW:PaintProfessions() end }
+    return out
+  end
+  PW._settingsItems = settingsItems   -- (for tests)
   PW._routeModeItems = modeItems   -- (for tests)
-  modeBtn:SetScript("OnClick", function(self) Widgets.menu(self, modeItems()) end)
+  modeBtn:SetScript("OnClick", function(self) Widgets.menu(self, settingsItems()) end)
   modeBtn:SetScript("OnEnter", function(self)
     local m = PW.RouteMode()
-    showTip(self, { "Route mode: " .. m.label, m.tip, GREY .. "Click to choose how the route is picked.|r" })
+    showTip(self, { "Settings", { "Route", m.label }, { "Simplify", PW.ProfSimple() and "on" or "off" },
+      GREY .. "Click to choose how the route is picked.|r" })
   end)
   modeBtn:SetScript("OnLeave", hideTip)
   modeBtn:Hide()
   PW._routeModeBtn = modeBtn   -- (for tests)
   -- Next step only / Show all steps, beside Route mode (user 2026-12-06: was a button on a yellow note in the route);
   -- set up each paint (the route's Level up view, not a preview)
-  -- Simplify: fewer different crafts, with any mode (user 2026-12-06: an option, not a mode of its own)
-  simpleBox = CreateFrame("CheckButton", nil, page, "UICheckButtonTemplate")
-  simpleBox:SetSize(24, 24)
-  simpleBox:SetPoint("LEFT", modeBtn, "RIGHT", 6, 0)
-  simpleBox.label = text(simpleBox, "GameFontNormalSmall"); simpleBox.label:SetPoint("LEFT", simpleBox, "RIGHT", 1, 0)
-  simpleBox.label:SetText("Simplify")
-  simpleBox:SetScript("OnClick", function(self)
-    PW.SetSimple(self:GetChecked()); PW.routeCache = nil; PW:PaintProfessions()
-  end)
-  simpleBox:SetScript("OnEnter", function(self)
-    showTip(self, { "Simplify", "Fewer different crafts: keeps making one thing while it still levels you well, and when "
-      .. "it changes, picks a craft that stays useful longer. About half as many different crafts over a whole profession, "
-      .. "for a little more gold. Works with any route mode." })
-  end)
-  simpleBox:SetScript("OnLeave", hideTip)
-  simpleBox:Hide()
-  PW._simpleBox = simpleBox   -- (for tests)
-  stepBtn = Widgets.button(page, 120, 22, "Show all steps")
-  stepBtn:SetPoint("LEFT", simpleBox.label, "RIGHT", 8, 0)
-  stepBtn:SetScript("OnClick", function(self) if self.onClick then self.onClick() end end)
-  stepBtn:SetScript("OnEnter", function(self) if self.tip then showTip(self, self.tip) end end)
-  stepBtn:SetScript("OnLeave", hideTip)
-  stepBtn:Hide()
 
   -- left: your professions
   profBox = Widgets.section(page, "Your professions")
@@ -450,8 +441,15 @@ function setLines(list)
   if scrollProf ~= PW.profName then scrollAt, scrollProf = {}, PW.profName end
   local groups = {}
   for _, e in ipairs(list) do
-    if e.header or #groups == 0 then groups[#groups + 1] = { title = e.header or (PW.profName or ""), rows = {} } end
-    if not e.header then table.insert(groups[#groups].rows, e) end
+    if e.header or #groups == 0 then
+      groups[#groups + 1] = { title = e.header or (PW.profName or ""), rows = {}, button = e.header and e.button or nil }
+    end
+    if not e.header then
+      -- the Route box (user 2026-12-06: columns as the Shopping list's): what it costs in a column, the button at the
+      -- far right, on every row (the cost lines up whether a row has a button or not)
+      if groups[#groups].title:find("^Route") and not (e.note or e.cols) then e.costCol = true end
+      table.insert(groups[#groups].rows, e)
+    end
   end
   while #groups > MAX_BOXES do table.remove(groups) end
   local w, h = page:GetWidth() or 0, page:GetHeight() or 0
@@ -474,8 +472,8 @@ function setLines(list)
       if e.note then
         e.span = fitsOne(e.note, listW - 20 - 32 - (e.button and BW or 0), "GameFontHighlightSmall") and 1 or 2
       else
-        local tw = listW - 20 - 28 - (e.indent or 0) - (e.cols and COLS_W or ((e.right and e.right ~= "") and RW or 6))
-          - ((e.button or e.cols) and BW or 0)
+        local tw = listW - 20 - 28 - (e.indent or 0) - (e.cols and COLS_W or ((e.costCol or (e.right and e.right ~= "")) and RW or 6))
+          - ((e.button or e.cols or e.costCol) and BW or 0)
         e.span = (fitsOne(e.left, tw, ROW_FONT) and fitsOne(e.sub, tw, SUB_FONT)) and 1 or 2
       end
     end
@@ -541,6 +539,24 @@ function setLines(list)
       local height = HEAD_H + 8 + u * LINE_H
       if i == #groups then height = math.max(height, y - bottom) end
       Widgets.setSectionTitle(bx, g.title)
+      -- a button on the banner's right (the Route box's Show all steps / Next step only)
+      if g.button then
+        if not bx.hbtn then
+          bx.hbtn = button(bx.header, 112, g.button.text)
+          bx.hbtn:SetScript("OnClick", function(self) if self.act then self.act(self) end end)
+          bx.hbtn:SetScript("OnEnter", function(self) if self.tipLines then showTip(self, self.tipLines) end end)
+          bx.hbtn:SetScript("OnLeave", hideTip)
+        end
+        bx.hbtn:ClearAllPoints(); bx.hbtn:SetPoint("RIGHT", bx.header, "RIGHT", -6, 0)
+        bx.hbtn:SetHeight(20); bx.hbtn:SetWidth(BW - 6)
+        bx.hbtn:SetText(g.button.text); bx.hbtn.act = g.button.onClick; bx.hbtn.tipLines = g.button.tip
+        if bx.hbtn.SetNormalFontObject then bx.hbtn:SetNormalFontObject(bigBtn and "GameFontNormal" or "GameFontNormalSmall") end
+        if bx.hbtn.SetHighlightFontObject then bx.hbtn:SetHighlightFontObject(bigBtn and "GameFontHighlight" or "GameFontHighlightSmall") end
+        if bx.hbtn.SetFrameLevel then bx.hbtn:SetFrameLevel((bx.header.GetFrameLevel and bx.header:GetFrameLevel() or 0) + 2) end
+        bx.hbtn:Show()
+      elseif bx.hbtn then
+        bx.hbtn:Hide()
+      end
       bx:ClearAllPoints()
       bx:SetPoint("TOPLEFT", page, "TOPLEFT", LIST_X, y)
       bx:SetSize(listW, height)
@@ -570,7 +586,8 @@ function setLines(list)
           else
             l.treeV:Hide(); l.treeH:Hide()
           end
-          local rightW = (e.cols and COLS_W or ((e.right and e.right ~= "") and RW or 6)) + ((e.button or e.cols) and BW or 0)
+          local rightW = (e.cols and COLS_W or ((e.costCol or (e.right and e.right ~= "")) and RW or 6))
+            + ((e.button or e.cols or e.costCol) and BW or 0)
           l.right:SetWidth(RW - 4)
           l.left:ClearAllPoints(); l.sub:ClearAllPoints()
           if e.note then
@@ -603,7 +620,8 @@ function setLines(list)
             end
             -- money always at the row's right edge, the button to its left (user 2026-12-06); a row without money
             -- (or the shopping list's columns, which sit before it) keeps the button at the edge
-            local money = not e.cols and ((e.right and e.right ~= "") or e.right2)
+            -- (the Route box: the button at the far right, its cost before it, user 2026-12-06)
+            local money = not e.cols and not e.costCol and ((e.right and e.right ~= "") or e.right2)
             l.btn:ClearAllPoints(); l.btn:SetPoint("RIGHT", l, "RIGHT", money and -(RW + 2) or -2, 0)
             l.btn:SetWidth(BW - 6)
             l.btn:SetText(e.button.text); l.btn.act = e.button.onClick; l.btn.tipLines = e.button.tip
@@ -616,7 +634,7 @@ function setLines(list)
             l.btn:Show()
           end
           -- the right column: one line, or two (right over right2)
-          local rAnchor, rPoint, rX = l, "RIGHT", -4
+          local rAnchor, rPoint, rX = l, "RIGHT", e.costCol and -(BW + 6) or -4
           if not e.button and l.btn then l.btn:Hide() end
           local lift = e.right2 and 7 or 0
           l.right:ClearAllPoints(); l.right:SetPoint("RIGHT", rAnchor, rPoint, rX, lift)
@@ -1181,7 +1199,7 @@ local function paintProfessions()
   Widgets.setTabText(viewBtns[2], "Make profit", 130)
   if not p then
     setFit(profHead, "You have no professions yet. Visit a trainer in any capital city.")
-    unavailBox:Hide(); modeBtn:Hide(); stepBtn:Hide(); simpleBox:Hide()
+    unavailBox:Hide(); modeBtn:Hide()
     setLines({}); return
   end
   -- Show unavailable only when something is held back: at the cap, the next rank out of reach (crafting professions)
@@ -1190,10 +1208,7 @@ local function paintProfessions()
   -- the route options: on a profession's Level up view (crafting: one with recipes to plan)
   local routed = (PW.profView or 1) == 1 and PW.RECIPES and PW.RECIPES[p.name] ~= nil
   modeBtn:SetShown(routed)
-  modeBtn:SetText("Route mode: " .. PW.RouteMode().label)
-  simpleBox:SetShown(routed)
-  simpleBox:SetChecked(PW.ProfSimple())
-  stepBtn:Hide()   -- (the route below shows it when there's more than one step)
+
   unavailBox:SetChecked(PathwayDB.showUnavailable and true or false)
   local market = PW:PriceData()
   local prices = market and market.prices
@@ -1342,7 +1357,8 @@ local function paintProfessions()
       end
     end
     local function hide(sg) return (future(sg) and not showAll) or (nextOnly and sg ~= nextSg) end
-    list[#list + 1] = { header = p.unlearned and "Route from skill 1" or "Route" }
+    local routeHead = { header = p.unlearned and "Route from skill 1" or "Route" }
+    list[#list + 1] = routeHead
     -- a preview: where to learn it first, then every rank's training at its cap, between the steps
     local rankDone, rankSum = {}, 0
     local function rankAt(cap)
@@ -1362,14 +1378,13 @@ local function paintProfessions()
       rankDone[1] = true
     end
     if nextSg and (laterN > 0 or nextOnly) and not p.unlearned then
-      -- (in the title line, beside Route mode: no note in the route, user 2026-12-06)
-      stepBtn:SetText(nextOnly and "Show all steps" or "Next step only")
-      stepBtn.onClick = function() if nextOnly then PathwayDB.nextStepOnly = false else PathwayDB.nextStepOnly = nil end; PW:PaintProfessions() end
-      stepBtn.tip = nextOnly and { "Next step only", ("The Route and Shopping list show only the step you're on (%d more after it), "
-          .. "and the totals are for that step. Click to show the whole route again."):format(laterN) }
-        or { "All steps", ("All %d steps, with what each needs. Click to show only the step you're on in the Route and Shopping "
-          .. "list, with the totals for that step: less to read. The rest of the route is kept."):format(laterN + 1) }
-      stepBtn:Show()
+      -- on the Route box's banner (user 2026-12-06: no note in the route, the button back under its heading)
+      routeHead.button = { text = nextOnly and "Show all steps" or "Next step only", on = nil,
+        onClick = function() if nextOnly then PathwayDB.nextStepOnly = false else PathwayDB.nextStepOnly = nil end; PW:PaintProfessions() end,
+        tip = nextOnly and { "Next step only", ("The Route and Shopping list show only the step you're on (%d more after it), "
+            .. "and the totals are for that step. Click to show the whole route again."):format(laterN) }
+          or { "All steps", ("All %d steps, with what each needs. Click to show only the step you're on in the Route and Shopping "
+            .. "list, with the totals for that step: less to read. The rest of the route is kept."):format(laterN + 1) } }
     end
     if saving > 0 and saved.dismissed ~= bestSig then
       list[#list + 1] = { note = ("A cheaper route turned up since you started this one: about %s less. Your route is shown below.")
@@ -1470,7 +1485,7 @@ local function paintProfessions()
           left = later and (GREY .. ("%d-%d   %s"):format(sg.from, sg.to, sg.r.name) .. "|r")
             or ("%d-%d   %s%s"):format(sg.from, sg.to, difficulty(sg.r, sg.from) .. sg.r.name .. "|r", learn),
           sub = sub,
-          right = "x" .. sg.crafts,
+          right = cost and money(cost) or "",   -- (the crafts are on the Shopping list's Qty: user 2026-12-06)
           button = onlyBtn and waypointButton("recipetrainer:" .. sg.r.spell, only, sg.r.name, itemIcon(sg.r.product), nil,
             { only.name, (only.title and ("<" .. only.title .. ">, ") or "") .. only.zone, "this trainer",
               head = "Only some trainers teach it",
@@ -1549,7 +1564,7 @@ local function paintProfessions()
           -- what the step costs to buy and what you make back selling what it makes to a vendor, in their columns
           -- beside its button (user 2026-12-05)
           left = ("%d-%d   %s"):format(sg.from, sg.to, sg.r.name),
-          cols = { "", money(total), back and (backColour(back, total) .. money(back) .. "|r") or (kept and (GREY .. "kept|r"))
+          cols = { "x" .. sg.crafts, money(total), back and (backColour(back, total) .. money(back) .. "|r") or (kept and (GREY .. "kept|r"))
             or (PW.NoVendorPrice(sg.r.product) and (GREY .. "no vendor|r")) or (GREY .. "-|r") },
           button = ah and { text = added and "Added to AH List" or "Add to AH List", on = added,
             onClick = function() PW.ToggleRouteStep(items, p.name, what) end,

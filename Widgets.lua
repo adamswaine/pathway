@@ -218,6 +218,7 @@ function W.menu(anchor, items)
       r.text = W.text(r, "GameFontHighlight"); r.text:SetPoint("LEFT", 26, 0)
       r.hl = r:CreateTexture(nil, "HIGHLIGHT"); r.hl:SetAllPoints(); r.hl:SetColorTexture(1, 0.82, 0, 0.15)
       r:SetScript("OnClick", function(self)
+        if self.item and self.item.header then return end   -- (a heading: not a choice)
         menu:Hide()
         if self.item and self.item.onClick then self.item.onClick() end
       end)
@@ -233,7 +234,10 @@ function W.menu(anchor, items)
       menu.rows[i] = r
     end
     r.item = it
-    r.text:SetText(it.text)
+    -- a heading (user 2026-12-06: Settings' "Route" part): gold, from the left edge, not lit on hover
+    r.text:ClearAllPoints(); r.text:SetPoint("LEFT", it.header and 8 or 26, 0)
+    r.text:SetText(it.header and ("|cffffd100" .. it.header .. "|r") or it.text)
+    r.hl:SetShown(not it.header)
     r.check:SetShown(it.checked == true)
     r:ClearAllPoints(); r:SetPoint("TOPLEFT", 6, -6 - (i - 1) * 20); r:SetPoint("RIGHT", menu, "RIGHT", -6, 0)
     r:Show()

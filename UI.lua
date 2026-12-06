@@ -168,7 +168,8 @@ local prioEmpty = text(prioBox, "GameFontDisable", "CENTER"); prioEmpty:SetPoint
 prioEmpty:SetText("Tick what you play above to see its stat priorities.")
 local function tickedActs()
   local out = {}
-  for _, a in ipairs(PW.ACTIVITIES) do if PW.pick and PW.pick.acts[a.key] then out[#out + 1] = a end end
+  local _, class = call(UnitClass, "player")
+  for _, a in ipairs(PW.ActivitiesFor(class)) do if PW.pick and PW.pick.acts[a.key] then out[#out + 1] = a end end
   return out
 end
 local weightsBtn = Widgets.button(prioBox, 160, 22, "Adjust stat weights...")
@@ -271,7 +272,7 @@ local function paintPicker()
   local cd = PW:CharData()
   if not PW.pick then
     local acts = {}
-    if cd.activities then for k, v in pairs(cd.activities) do acts[k] = v end
+    if cd.activities then for k, v in pairs(cd.activities) do if k ~= "aoe" or PW.AOE[class or ""] then acts[k] = v end end
     elseif level >= 60 then acts.raid, acts.dungeon = true, true
     else acts.quest = true end
     local w = PW.World.Sources()
@@ -294,7 +295,18 @@ local function paintPicker()
       b:Show()
     else b:Hide() end
   end
-  for _, b in ipairs(actBtns) do b:SetChecked(PW.pick.acts[b.key] and true or false) end
+  -- only what this class is offered (AoE farming: Mage only), side by side with no gap
+  local col = 0
+  for _, b in ipairs(actBtns) do
+    if b.key ~= "aoe" or PW.AOE[class or ""] then
+      b:ClearAllPoints(); b:SetPoint("TOPLEFT", 14 + col * COL_W, -40); col = col + 1
+      b:SetChecked(PW.pick.acts[b.key] and true or false)
+      b:Show()
+    else
+      PW.pick.acts[b.key] = nil
+      b:Hide()
+    end
+  end
   -- quests need QuestieDB: greyed out without it (vendors and drops are bundled)
   local has = PW.World.Available()
   for _, b in ipairs(srcBtns) do
