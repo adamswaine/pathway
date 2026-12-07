@@ -33,7 +33,7 @@ function W.text(parent, fontObject, justify)
   fs.pwFont = fontObject or "GameFontHighlight"
   return fs
 end
-function W.setFit(fs, s)
+function W.setFit(fs, s, quiet)
   fs:SetFontObject(fs.pwFont)
   fs:SetText(s or "")
   local w = fs:GetWidth() or 0
@@ -47,7 +47,23 @@ function W.setFit(fs, s)
     fs:SetFontObject(obj)
     fs:SetText(s)
   end
-  return (measure(fs) or 0) <= w + 0.5   -- false: still too long, even two sizes smaller
+  local fits = (measure(fs) or 0) <= w + 0.5   -- false: still too long, even two sizes smaller
+  if not fits and not quiet and not fs.pwMeasure then W.noteCutoff(s) end   -- (not a measuring string, nor a first try)
+  return fits
+end
+-- text cut off: kept for /pw cutoff (user 2026-12-07), at most 100, by its text without colours and icons
+function W.noteCutoff(s)
+  local db = PathwayDB
+  if not (db and s) then return end
+  local plain = tostring(s):gsub("|T.-|t", "*"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+  if plain == "" then return end
+  db.cutoffs = db.cutoffs or {}
+  local e = db.cutoffs[plain]
+  if e then e.n = e.n + 1 return end
+  local n = 0
+  for _ in pairs(db.cutoffs) do n = n + 1 end
+  if n >= 100 then return end
+  db.cutoffs[plain] = { n = 1, at = time and time() or 0 }
 end
 
 -- money with the game's coin icons (user 2026-12-06: "g s c" letters didn't match the game's own pages; this client
@@ -153,28 +169,79 @@ function W.setArrows(f, n, now)
   end
   f:SetWidth(math.max(1, (n or 0) * ((f.tex[1] and f.tex[1]:GetWidth() or 10) - 2) + 2))
 end
--- tooltip lines for an upgrade: its tier, its share of your gear, and the stats it changes against what you wear
-function W.tierLines(u, set, worn, where)
-  local t = W.tier(u)
-  local out = { { t.label, (u.pct and ("+" .. u.pct .. "%") or "") } }
-  out[#out + 1] = "Makes your " .. (set and set.title or "build") .. " gear about " .. (u.pct or 0) .. "% better."
-  local w = set and set.w or {}
-  local mine, theirs = worn and worn.stats or {}, u.d and u.d.stats or {}
-  local parts = {}
-  for _, k in ipairs({ "sp", "sp_arcane", "sp_fire", "sp_frost", "sp_shadow", "sp_nature", "sp_holy", "heal", "ap", "rap",
-      "hit", "crit", "int", "agi", "str", "sta", "spi", "mp5", "def", "dps" }) do
-    local d = (theirs[k] or 0) - (mine[k] or 0)
-    local weighs = (w[k] or 0) > 0 or (k == "dps" and ((w.mdps or 0) > 0 or (w.rdps or 0) > 0))
-    if d ~= 0 and weighs then
-      local name = k == "dps" and "weapon DPS" or ((PW.WEIGHT_NAMES and PW.WEIGHT_NAMES[k]) or k)
-      parts[#parts + 1] = (d > 0 and "+" or "") .. (math.floor(d * 10 + 0.5) / 10) .. " " .. name
-    end
+-- tooltip lines for an upgrade (user's friend 2026-12-07: a wall of text, the game's own comparison already lists
+-- each stat's + and -): who says it and for which build, the tier and its share of your gear in colour, then a bar
+-- with the gain over the item it replaces. Green when you can use it now, yellow for later or over budget.
+-- Tables are left/right pairs; colours are in the text.
+local function bar(frac, r, g, b)
+  local W_ = 90
+  local fill = math.floor(W_ * math.max(0, math.min(1, frac)) + 0.5)
+  local function seg(w, cr, cg, cb)
+    if w <= 0 then return "" end
+    return "|TInterface\\Buttons\\WHITE8X8:8:" .. w .. ":0:0:8:8:0:8:0:8:" .. cr .. ":" .. cg .. ":" .. cb .. "|t"
   end
-  if #parts > 0 then out[#out + 1] = table.concat(parts, ", ") .. (worn and (" compared with " .. ((where == nil or where == "worn") and "what you wear"
-    or ("your " .. (worn.name or "item") .. (where == "bank" and " in your bank" or " in your bags"))) .. ".") or ".") end
-  out[#out + 1] = "Big: 5% or more. Good: 2-5%. Small: under 2%."
+  return seg(fill, r, g, b) .. seg(W_ - fill, 60, 60, 60)
+end
+W.tooltipBar = bar
+-- extra: lines about where to get it (user 2026-12-07: the row says only the price; the rest is in the tooltip), put
+-- between the size line and the bar so they sit inside the block
+function W.tierLines(u, set, worn, where, now, extra)
+  local t = W.tier(u)
+  local col, r, g, b = "|cff40ff40", 64, 255, 64
+  if now == false then col, r, g, b = "|cffffd100", 255, 209, 0 end
+  local out = {}
+  out[#out + 1] = { "|TInterface\\AddOns\\Pathway\\Media\\Pathway:14:14|t |cffffd100Pathway|r", "|cff999999" .. (set and set.title or "") .. "|r" }
+  out[#out + 1] = { col .. t.label .. "|r", col .. "+" .. (u.pct or 0) .. "% gear|r" }
+  local what
+  if worn and worn.name then
+    what = (u.over and ("+" .. u.over .. "% over ") or "over ") .. worn.name
+      .. ((where == "bank" and " (bank)") or (where == "bags" and " (bags)") or "")
+  else
+    what = "fills an empty slot"
+  end
+  for _, l in ipairs(extra or {}) do out[#out + 1] = l end
+  -- full at 10% of your gear (Big starts at 5%: half way)
+  out[#out + 1] = bar((u.pct or 0) / 10, r, g, b) .. "  |cffe6e6e6" .. what .. "|r"
   return out
 end
+-- a coloured block behind our lines in a tooltip (user 2026-12-07: item tooltips are see-through, our section didn't
+-- stand out): a dark blue fill with a gold edge, from line first to line last. On the tooltip itself at ARTWORK -8, so
+-- above its backdrop and below its text; hidden when the tooltip clears or hides.
+local blocks = {}
+function W.tooltipBlock(tt, first, last)
+  if not (tt and first and last and last >= first) then return end
+  local name = tt.GetName and tt:GetName()
+  local top, bottom = name and _G[name .. "TextLeft" .. first], name and _G[name .. "TextLeft" .. last]
+  if not (top and bottom) then return end
+  local b = blocks[tt]
+  if not b then
+    b = { fill = tt:CreateTexture(nil, "ARTWORK", nil, -8), edges = {} }
+    b.fill:SetColorTexture(0.05, 0.11, 0.18, 1)
+    for i = 1, 4 do
+      local e = tt:CreateTexture(nil, "ARTWORK", nil, -7); e:SetColorTexture(1, 0.82, 0, 0.7); b.edges[i] = e
+    end
+    local function hide() b.fill:Hide(); for _, e in ipairs(b.edges) do e:Hide() end end
+    b.hide = hide
+    if tt.HookScript then
+      tt:HookScript("OnHide", hide)
+      pcall(tt.HookScript, tt, "OnTooltipCleared", hide)
+    end
+    blocks[tt] = b
+  end
+  local f = b.fill
+  f:ClearAllPoints()
+  f:SetPoint("TOPLEFT", top, "TOPLEFT", -5, 5)
+  f:SetPoint("RIGHT", tt, "RIGHT", -5, 0)
+  f:SetPoint("BOTTOM", bottom, "BOTTOM", 0, -5)
+  local e = b.edges
+  e[1]:ClearAllPoints(); e[1]:SetPoint("TOPLEFT", f, "TOPLEFT"); e[1]:SetPoint("TOPRIGHT", f, "TOPRIGHT"); e[1]:SetHeight(1)
+  e[2]:ClearAllPoints(); e[2]:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT"); e[2]:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT"); e[2]:SetHeight(1)
+  e[3]:ClearAllPoints(); e[3]:SetPoint("TOPLEFT", f, "TOPLEFT"); e[3]:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT"); e[3]:SetWidth(1)
+  e[4]:ClearAllPoints(); e[4]:SetPoint("TOPRIGHT", f, "TOPRIGHT"); e[4]:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT"); e[4]:SetWidth(1)
+  f:Show(); for _, x in ipairs(e) do x:Show() end
+  return b
+end
+W.TIER_HELP = "Big upgrade: 5% or more of your gear's score for the build. Good: 2-5%. Small: under 2%."
 
 -- the game's standard button
 function W.button(parent, w, h, label)
@@ -193,15 +260,17 @@ function W.menu(anchor, items)
   if not menu then
     menu = W.tryCreate("Frame", nil, UIParent, { "TooltipBackdropTemplate", "BackdropTemplate" })
     if menu.SetBackdrop and not menu.NineSlice then
-      pcall(menu.SetBackdrop, menu, { bgFile = "Interface\Tooltips\UI-Tooltip-Background",
-        edgeFile = "Interface\Tooltips\UI-Tooltip-Border", edgeSize = 16, insets = { left = 4, right = 4, top = 4, bottom = 4 } })
+      pcall(menu.SetBackdrop, menu, { bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 16, insets = { left = 4, right = 4, top = 4, bottom = 4 } })
       if menu.SetBackdropColor then menu:SetBackdropColor(0, 0, 0, 0.92) end
     end
     -- a solid backing under the border (user 2026-12-06: the tooltip template's own was see-through, the page read through it)
     menu.solid = menu:CreateTexture(nil, "BACKGROUND", nil, -8)
     menu.solid:SetPoint("TOPLEFT", 3, -3); menu.solid:SetPoint("BOTTOMRIGHT", -3, 3)
     menu.solid:SetColorTexture(0.04, 0.035, 0.03, 0.97)
-    menu:SetFrameStrata("DIALOG")
+    -- above the professions page even when it's raised (no ForeverCore: HIGH or DIALOG), below tooltips
+    menu:SetFrameStrata("FULLSCREEN_DIALOG")
+    if menu.SetIgnoreParentAlpha then menu:SetIgnoreParentAlpha(true) end   -- (opaque even when the UI is see-through)
     menu:EnableMouse(true)
     menu.rows = {}
     menu:Hide()
@@ -218,7 +287,7 @@ function W.menu(anchor, items)
       r = CreateFrame("Button", nil, menu)
       r:SetHeight(20)
       r.check = r:CreateTexture(nil, "ARTWORK"); r.check:SetSize(16, 16); r.check:SetPoint("LEFT", 6, 0)
-      r.check:SetTexture("Interface\Buttons\UI-CheckBox-Check")
+      r.check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
       r.text = W.text(r, "GameFontHighlight"); r.text:SetPoint("LEFT", 26, 0)
       r.hl = r:CreateTexture(nil, "HIGHLIGHT"); r.hl:SetAllPoints(); r.hl:SetColorTexture(1, 0.82, 0, 0.15)
       r:SetScript("OnClick", function(self)
@@ -242,7 +311,31 @@ function W.menu(anchor, items)
     r.text:ClearAllPoints(); r.text:SetPoint("LEFT", it.header and 8 or 26, 0)
     r.text:SetText(it.header and ("|cffffd100" .. it.header .. "|r") or it.text)
     r.hl:SetShown(not it.header)
-    r.check:SetShown(it.checked == true)
+    -- the selection box (user 2026-12-06: shown whether picked or not): the game's own radio button for one-of, its tick
+    -- box for on/off, as the settings window's spec and activity choices (loose textures didn't show in this client).
+    -- Only drawn: the row takes the click.
+    local kind = it.radio and "radio" or (it.box and "check") or nil
+    if kind and (not r.cb or r.cbKind ~= kind) then
+      if r.cb then r.cb:Hide() end
+      r.cbs = r.cbs or {}
+      if not r.cbs[kind] then
+        local cb = W.tryCreate("CheckButton", nil, r, kind == "radio" and { "UIRadioButtonTemplate", "UICheckButtonTemplate" }
+          or { "UICheckButtonTemplate" })
+        cb:SetSize(kind == "radio" and 16 or 20, kind == "radio" and 16 or 20)
+        cb:SetPoint("CENTER", r, "LEFT", 14, 0)
+        cb:EnableMouse(false)
+        r.cbs[kind] = cb
+      end
+      r.cb, r.cbKind = r.cbs[kind], kind
+    end
+    if kind then
+      r.cb:SetChecked(it.checked == true); r.cb:Show()
+      r.check:Hide()
+    else
+      if r.cb then r.cb:Hide() end
+      r.cbKind = nil
+      r.check:SetShown(it.checked == true)
+    end
     r:ClearAllPoints(); r:SetPoint("TOPLEFT", 6, -6 - (i - 1) * 20); r:SetPoint("RIGHT", menu, "RIGHT", -6, 0)
     r:Show()
     w = math.max(w, (r.text.GetStringWidth and r.text:GetStringWidth() or 150) + 40)

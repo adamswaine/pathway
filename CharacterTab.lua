@@ -121,7 +121,44 @@ local function ownedCompare(self)
   t:Show()
 end
 
-local function compareTick(self) if self.cmpLink and GameTooltip:IsOwned(self) then ownedCompare(self) end end
+
+-- the block behind our tooltip lines, found by their text (user 2026-12-07: by count it started a line late; then,
+-- PathwayDB.tipLines showed the right lines found, yet ItemTree moves its "Ctrl + right click" hint to the bottom a
+-- moment after, so every line under it moves up one: checked again each frame while hovered). The top is the line with
+-- "Pathway" on the left and our build on the right, the bottom the first line after it with "% over " or "empty slot" (or the try-on hint under that).
+local TICK = "|TInterface\\RaidFrame\\ReadyCheck-Ready:12:12|t"   -- (the ready-check tick, after On AH list / Waypoint Added)
+-- the upgrade row's button, one place for its words (the button is sized to the longest)
+local ROW_BTN = { ah = "Add to AH list", ahOn = "On AH list " .. TICK, vendor = "Add Vendor Waypoint", quest = "Add Quest Waypoint",
+  dungeon = "Add Dungeon Waypoint", mob = "Add Mob Waypoint", mapOn = "Waypoint Added " .. TICK }
+local function placeBlock(self)
+  local lines = self.tierLines
+  if not (lines and GameTooltip:IsOwned(self)) then return end
+  local n = GameTooltip.NumLines and GameTooltip:NumLines() or 0
+  local title = type(lines[1]) == "table" and lines[1][2] or nil
+  local top, bottom
+  for i = 1, n do
+    local l, r = G("GameTooltipTextLeft" .. i), G("GameTooltipTextRight" .. i)
+    local lt = l and l.GetText and l:GetText() or ""
+    local rt = r and r.GetText and r:GetText() or ""
+    if not top and lt:find("Pathway", 1, true) and (title == nil or rt == title) then top = i
+    elseif top and i > top and (lt:find("% over ", 1, true) or lt:find("empty slot", 1, true)) then bottom = i break end
+  end
+  -- (and the "Click to try it on" line under it, when there is one)
+  if bottom and self.extra then
+    local nx = G("GameTooltipTextLeft" .. (bottom + 1))
+    if nx and nx.GetText and nx:GetText() == self.extra then bottom = bottom + 1 end
+  end
+  local first = top or self.tipFirst
+  local last = bottom or (top and (top + #lines - 1 + (self.extra and 1 or 0))) or self.tipLast
+  if first ~= self.tipPlacedFirst or last ~= self.tipPlacedLast or not self.tipPlaced then
+    PW.W.tooltipBlock(GameTooltip, first, last)
+    self.tipPlacedFirst, self.tipPlacedLast, self.tipPlaced = first, last, true
+  end
+end
+local function blockTick(self)
+  placeBlock(self)
+  if self.cmpLink and GameTooltip:IsOwned(self) then ownedCompare(self) end
+end
 
 local function itemButton(parent, size)
   local b, tmpl = tryCreate("Button", nil, parent, { "ItemButtonTemplate" })
@@ -137,23 +174,31 @@ local function itemButton(parent, size)
       GameTooltip.supportsItemComparison = false
     end
     if self.link then pcall(GameTooltip.SetHyperlink, GameTooltip, self.link) elseif self.label then GameTooltip:SetText(self.label) end
+    local first, last
     if self.tierLines then
-      GameTooltip:AddLine(" ")
+      GameTooltip:AddLine(" ")   -- (room above our block)
+      first = (GameTooltip.NumLines and GameTooltip:NumLines() or 0) + 1
       for i, l in ipairs(self.tierLines) do
-        if type(l) == "table" then GameTooltip:AddDoubleLine(l[1], l[2], 1, .82, 0, 1, .82, 0)
-        else GameTooltip:AddLine(l, i == #self.tierLines and .6 or .9, i == #self.tierLines and .6 or .9, i == #self.tierLines and .6 or .9, true) end
+        if type(l) == "table" then GameTooltip:AddDoubleLine(l[1], l[2], 1, 1, 1, 1, 1, 1)
+        else GameTooltip:AddLine(l, 1, 1, 1) end
       end
-    end
-    if self.extra then GameTooltip:AddLine(self.extra, .4, 1, .4, true) end
+      -- "Click to try it on" inside the block, as its last line (user 2026-12-07)
+      if self.extra then GameTooltip:AddLine(self.extra, .4, 1, .4, true) end
+      last = GameTooltip.NumLines and GameTooltip:NumLines() or nil
+      GameTooltip:AddLine(" ")   -- (room below it)
+    elseif self.extra then GameTooltip:AddLine(self.extra, .4, 1, .4, true) end
     GameTooltip:Show()
-    -- (Shift pressed or let go while hovering: checked each frame, only while hovered)
-    if self.cmpLink then
-      ownedCompare(self)
-      self:SetScript("OnUpdate", compareTick)
+    if first and last then
+      self.tipFirst, self.tipLast = first, last
+      placeBlock(self)
     end
+    -- (Shift pressed or let go while hovering: checked each frame, only while hovered)
+    if self.cmpLink then ownedCompare(self) end
+    if self.cmpLink or self.tipFirst then self:SetScript("OnUpdate", blockTick) end
   end)
   b:SetScript("OnLeave", function(self)
     self:SetScript("OnUpdate", nil)
+    self.tipFirst, self.tipLast, self.tipPlaced = nil, nil, nil
     if self.cmpSet then
       GameTooltip.supportsItemComparison = self.cmp
       self.cmpSet, self.cmp = nil, nil
@@ -559,6 +604,11 @@ local function buildPane()
       if not r.u then return end
       local p = PW.preview[r.slot]
       PW:TryOn(r.slot, not (p and p.key == r.u.key) and r.u or nil)
+      -- its tooltip says so straight away (user 2026-12-07: it kept "Click to try it on" until hovered again)
+      if GameTooltip:IsOwned(r.icon) then
+        local enter = r.icon:GetScript("OnEnter")
+        if enter then enter(r.icon) end
+      end
     end
     r.icon.onPick = pick
     r:EnableMouse(true)
@@ -566,15 +616,27 @@ local function buildPane()
     -- how big an upgrade it is: arrows over the word (2026-12-04: was "+N" points)
     r.arrows = PW.W.arrows(r, 12); r.arrows:SetPoint("TOPRIGHT", -6, -7)
     r.gain = text(r, "GameFontNormalSmall", "RIGHT"); r.gain:SetPoint("TOPRIGHT", -4, -23); r.gain:SetWidth(42)
-    -- Try on / Take off, left of the gain (2026-12-04: the row being clickable wasn't obvious). "Try on", not
-    -- "Equip": nothing is really equipped, it's shown on your model and stats.
-    r.try = PW.W.button(r, 80, 20, "Try on")
-    r.try:SetPoint("TOPRIGHT", r, "TOPRIGHT", -48, -3)
-    r.try:SetScript("OnClick", pick)
-    -- the second button: + Auction (onto the shopping list; again: off it), or Vendor / Quest / Drop (a pin on the map;
-    -- again: off it). Short labels: "Show vendor" ran past the button (user, 2026-12-04).
-    r.list = PW.W.button(r, 80, 20, "+ List")
-    r.list:SetPoint("TOPRIGHT", r.try, "BOTTOMRIGHT", 0, -1)
+    -- one button that says what it does (user 2026-12-07: Try on went, the row and icon already try it on; "+ List",
+    -- "Quest", "Drop" didn't say what they did): Add to AH list / On AH list, or Add Vendor / Quest / Dungeon / Mob
+    -- Waypoint / Waypoint Added (user 2026-12-07: as the Professions page; "Map the drop" didn't say where it goes).
+    -- Wider, in the middle of the row's height, so the name and details get the room the Try on button took.
+    -- (user 2026-12-07: only as wide as its longest label, right up to the arrows, so the text gets the room)
+    r.list = PW.W.button(r, 100, 22, ROW_BTN.ah)
+    do
+      local fs = r.list.GetFontString and r.list:GetFontString()
+      local widest = 0
+      if fs and fs.GetStringWidth then
+        local was = fs:GetText()
+        for _, label in pairs(ROW_BTN) do
+          fs:SetText(label)
+          local w = fs:GetStringWidth() or 0
+          if w > widest then widest = w end
+        end
+        fs:SetText(was)
+      end
+      if widest > 0 then r.list:SetWidth(math.ceil(widest) + 16) end
+    end
+    r.list:SetPoint("RIGHT", r, "RIGHT", -38, 0)
     r.list:SetScript("OnClick", function()
       local u = r.u
       if not u then return end
@@ -605,9 +667,10 @@ local function buildPane()
       GameTooltip:Show()
     end)
     r.list:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    r.name = text(r, "GameFontHighlightSmall"); r.name:SetPoint("TOPLEFT", 46, -4); r.name:SetPoint("RIGHT", r.try, "LEFT", -6, 0)
-    r.stats = text(r, "GameFontDisableSmall"); r.stats:SetPoint("TOPLEFT", 46, -18); r.stats:SetPoint("RIGHT", r.try, "LEFT", -6, 0)
-    r.price = text(r, "GameFontHighlightSmall"); r.price:SetPoint("TOPLEFT", 46, -31); r.price:SetPoint("RIGHT", r.try, "LEFT", -6, 0)
+    -- two lines: the name, then the price (user 2026-12-07: the front clean; the stats are in the game's tooltip, where
+    -- to get it and what it needs in ours)
+    r.name = text(r, "GameFontHighlightSmall"); r.name:SetPoint("TOPLEFT", 46, -8); r.name:SetPoint("RIGHT", r.list, "LEFT", -6, 0)
+    r.price = text(r, "GameFontHighlightSmall"); r.price:SetPoint("TOPLEFT", 46, -25); r.price:SetPoint("RIGHT", r.list, "LEFT", -6, 0)
     optRows[i] = r
   end
   -- how fresh the prices are, bottom right (hover: when and from which scan, and when to scan again)
@@ -1045,7 +1108,8 @@ local function ensure()
   end
   tab:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText("Upgrades")
-    GameTooltip:AddLine("Pathway: Auction House upgrades for your build, slot by slot.", .9, .9, .9, true); GameTooltip:Show()
+    GameTooltip:AddLine("Pathway: Auction House upgrades for your build, slot by slot.", .9, .9, .9, true)
+    GameTooltip:AddLine(PW.W.TIER_HELP, .6, .6, .6, true); GameTooltip:Show()
   end)
   tab:SetScript("OnLeave", function() GameTooltip:Hide() end)
   -- the game redraws its sidebar buttons (selected look on the stats one): ours stays selected while on it
@@ -1258,16 +1322,17 @@ function PW:PaintCharacterTab()
       local p = PW.preview[sel]
       local tried = p and p.key == u.key
       r.icon.extra = tried and "Trying this on. Click to take it off." or "Click to try it on."
-      r.try:SetText(tried and "Take off" or "Try on")
-      if tried then r.try:LockHighlight() else r.try:UnlockHighlight() end
       local listed
       if u.src then
         listed = PW.Pins.Has(u.key)
-        r.list:SetText(listed and "On map" or ((u.src.kind == "vendor" and "Vendor") or (u.src.kind == "drop" and "Drop") or "Quest"))
+        -- a drop: the dungeon's entrance, or the mob out in the world
+        r.list:SetText(listed and ROW_BTN.mapOn
+          or ((u.src.kind == "vendor" and ROW_BTN.vendor)
+            or (u.src.kind == "drop" and (u.src.dungeon and ROW_BTN.dungeon or ROW_BTN.mob)) or ROW_BTN.quest))
         r.list:SetEnabled(true)
       else
         listed = PW.Shop.Has(u.key)
-        r.list:SetText(listed and "Listed" or "+ List")
+        r.list:SetText(listed and ROW_BTN.ahOn or ROW_BTN.ah)
         r.list:SetEnabled(true)
       end
       if listed then r.list:LockHighlight() else r.list:UnlockHighlight() end
@@ -1275,27 +1340,38 @@ function PW:PaintCharacterTab()
       if SetItemButtonTexture then pcall(SetItemButtonTexture, r.icon, u.d.icon or 134400) else r.icon.icon:SetTexture(u.d.icon or 134400) end
       if SetItemButtonQuality then pcall(SetItemButtonQuality, r.icon, u.d.q, u.d.link) end
       setFit(r.name, qualityHex(u.d.q) .. u.d.name .. "|r")
-      setFit(r.stats, PW.statText(u.d.stats, row.group == "ranged"))
-      -- a vendor's price first, then where (ForeverDB, user 2026-12-05)
-      local p = u.src and ((u.src.price and (money(u.src.price) .. "   ") or "") .. PW.World.Short(u.src)) or money(u.price)
-      if u.src and u.src.fdb then fdbShown = true end
-      -- a quest's level and chain go first, so a long quest name can't cut them off (user 2026-12-06)
-      local isQuest = u.src and u.src.kind == "quest"
-      local needLvl = math.max(u.d.req or 0, isQuest and (u.src.req or 0) or 0)
-      if isQuest then
-        local tags = ""
-        if (u.src.req or 0) > res.level then tags = tags .. RED .. "Quest at lvl " .. u.src.req .. "|r  " end
-        if u.src.before and #u.src.before > 0 then tags = tags .. WARN .. "Chain|r  " end
-        p = tags .. p
-        if not u.now and (u.d.req or 0) > res.level then p = p .. "  " .. RED .. "wear at lvl " .. u.d.req .. "|r" end
-      elseif not u.now then p = p .. "  " .. RED .. "lvl " .. u.d.req .. "|r" end
-      if u.now and u.price > res.money then p = p .. "  " .. RED .. "over budget|r" end
+      -- the row: the price only, red when it's over your budget; a quest or drop says so in grey. Where, the quest's
+      -- level and chain, and the level to wear it: in the tooltip (user 2026-12-07)
+      local src = u.src
+      local over = u.now and u.price > res.money
+      local p
+      if src and src.kind == "quest" then p = GREY .. "Quest reward|r"
+      elseif src and src.kind == "drop" then p = GREY .. (src.chance and (src.chance .. "% drop") or "Drop") .. "|r"
+      elseif src then p = src.price and ((over and RED or "") .. money(src.price) .. (over and "|r" or "")) or (GREY .. "Vendor|r")
+      else p = (over and RED or "") .. money(u.price) .. (over and "|r" or "") end
+      if src and src.fdb then fdbShown = true end
+      local needLvl = math.max(u.d.req or 0, (src and src.kind == "quest") and (src.req or 0) or 0)
+      local W8 = "|cffe6e6e6"
+      local extra = {}
+      if src then
+        local where = src.dungeon or src.zone or "?"
+        local mark = src.classic and (" " .. PW.CLASSIC_ICON) or ""
+        if src.kind == "vendor" then extra[#extra + 1] = { W8 .. "Sold by " .. (src.name or "a vendor") .. "|r", W8 .. where .. mark .. "|r" }
+        elseif src.kind == "drop" then extra[#extra + 1] = { W8 .. "Drops from " .. (src.name or "?") .. "|r", W8 .. where .. mark .. "|r" }
+        else
+          extra[#extra + 1] = { W8 .. "Quest: " .. (src.name or "?") .. "|r", W8 .. where .. mark .. "|r" }
+          if (src.req or 0) > res.level then extra[#extra + 1] = RED .. "The quest needs level " .. src.req .. ".|r" end
+          if src.before and #src.before > 0 then extra[#extra + 1] = WARN .. "Do first: " .. table.concat(src.before, ", ") .. "|r" end
+        end
+      end
+      if not u.now and (u.d.req or 0) > res.level then extra[#extra + 1] = RED .. "You can wear it at level " .. u.d.req .. ".|r" end
+      if over then extra[#extra + 1] = RED .. "More than your budget (" .. money(res.money) .. ").|r" end
       setFit(r.price, p)
       local t = PW.W.tier(u)
       local ok = u.now and u.price <= res.money
       PW.W.setArrows(r.arrows, t.n, ok)
       r.gain:SetText((ok and GREEN or WARN) .. t.short .. "|r")
-      r.icon.tierLines = PW.W.tierLines(u, set, row.worn, row.where)
+      r.icon.tierLines = PW.W.tierLines(u, set, row.worn, row.where, ok, extra)
       local owned = row.worn and row.where and row.where ~= "worn" and row.worn.link
       r.icon.cmpLink = owned or nil
       r.icon.cmpWhere = owned and row.where or nil
@@ -1310,10 +1386,9 @@ function PW:PaintCharacterTab()
     end
   end
   if tryCount > 0 then
-    -- every stat it changes, here too: some (spell damage for one school) have no row on the stats pane
-    local summary = PW.DeltaText(PW.PreviewDelta(true))
-    note:SetText(GREEN .. "Trying on " .. tryCount .. (tryCount == 1 and " item" or " items") .. "|r (" .. money(tryCost) .. "): "
-      .. (summary ~= "" and summary or "no stat changes") .. ". Right-click a slot to take one off.")
+    -- how many and what they cost; no stat list (user 2026-12-07: the stats pane and tooltips show it enough)
+    note:SetText(GREEN .. "Trying on " .. tryCount .. (tryCount == 1 and " item" or " items") .. "|r (" .. money(tryCost) .. "). "
+      .. "Right-click a slot to take one off.")
   else
     local w = PW.World.Sources()
     local where = (w.vendor and w.quest and "on the Auction House, from vendors or quests") or (w.vendor and "on the Auction House or from vendors")

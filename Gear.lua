@@ -178,6 +178,7 @@ local LAZY = { __index = function(t, f)
   rawset(t, "_k", nil)
   return rawget(t, f)
 end }
+local revivedThisSession   -- (the saved upgrade list given its icons and links back this session)
 local function complete(key, c)
   if rawget(c, "link") == nil and getmetatable(c) == nil then
     c._k = tostring(key)
@@ -365,19 +366,6 @@ local function score(stats, w, group)
   return s
 end
 
-local LABELS = { { "sp", "SP" }, { "sp_arcane", "Arcane SP" }, { "sp_fire", "Fire SP" }, { "sp_frost", "Frost SP" },
-  { "sp_shadow", "Shadow SP" }, { "sp_nature", "Nature SP" }, { "sp_holy", "Holy SP" }, { "heal", "Healing" }, { "agi", "Agi" }, { "str", "Str" }, { "int", "Int" },
-  { "sta", "Sta" }, { "spi", "Spi" }, { "ap", "AP" }, { "rap", "RAP" }, { "crit", "% crit" }, { "hit", "% hit" },
-  { "mp5", "MP5" }, { "def", "Def" } }
-function PW.statText(stats, ranged)
-  local parts = {}
-  if (ranged or stats.dps) and stats.dps then parts[#parts + 1] = ("%.1f DPS"):format(stats.dps) end
-  for _, l in ipairs(LABELS) do
-    local v = stats[l[1]]
-    if v and v ~= 0 then parts[#parts + 1] = v .. (l[2]:sub(1, 1) == "%" and "" or " ") .. l[2] end
-  end
-  return #parts > 0 and table.concat(parts, ", ") or "no stats"
-end
 
 ---------------------------------------------------------------------------
 -- the advice
@@ -462,13 +450,24 @@ function PW:Recompute(force)
     local saved = PW:CharData().upgrades
     -- its items were saved without their icon and link (worked out when read, never stored): give them back the way to
     -- work them out (2026-12-04: after a /reload the Upgrades showed "?" icons)
-    if type(saved) == "table" and not saved.revived then
+    -- Once per session, not once ever (user 2026-12-07: "?" icons again, nothing on hover): the "done" mark was saved
+    -- with the list, so after the next reload it was skipped. Every saved item table (upgrades, what you wear, your best
+    -- owned) that still has its key gets the way back.
+    if type(saved) == "table" and revivedThisSession ~= saved then
+      local function revive(d, key)
+        if type(d) ~= "table" then return end
+        key = key or rawget(d, "_k")
+        if key then complete(key, d) end
+      end
       for _, st in ipairs(saved.sets or {}) do
         for _, row in ipairs(st.rows or {}) do
-          for _, u in ipairs(row.ups or {}) do if type(u.d) == "table" and u.key then complete(u.key, u.d) end end
+          for _, u in ipairs(row.ups or {}) do revive(u.d, u.key) end
+          revive(row.worn)
         end
+        for _, b in pairs(st.bestOwned or {}) do if type(b) == "table" then revive(b.d) end end
       end
-      saved.revived = true
+      saved.revived = nil
+      revivedThisSession = saved
     end
     -- not when it was saved while vendor or quest items were still loading. Items that never loaded get another go
     -- when something changes or with /pw refresh, not on every reload (2026-12-04: that lagged each reload ~15 s)
@@ -725,6 +724,9 @@ function PW:Recompute(force)
               if not prev or c.price < prev.price then
                 local u = { key = c.key, d = c.d, price = c.price, gain = math.floor(gain * 10 + 0.5) / 10,
                   pct = math.floor(gain / whole * 1000 + 0.5) / 10, src = c.src,
+                  -- the gain over the item it replaces alone, as other addons count it (user's friend 2026-12-07:
+                  -- "why 6% and not 25%"): shown beside our share of the whole gear
+                  over = cur > 0.5 and math.floor(gain / cur * 100 + 0.5) or nil,
                   -- a quest you can't pick up yet is for later too, like gear you can't wear yet (user 2026-12-06)
                   now = c.d.req <= level and not (c.src and c.src.kind == "quest" and (c.src.req or 0) > level) }
                 if prev then for i, x in ipairs(ups) do if x == prev then ups[i] = u end end else ups[#ups + 1] = u end

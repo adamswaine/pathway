@@ -363,20 +363,23 @@ end
 -- PathwayDB.routeMode: nil (budget), "afford" or "big". Simplify is a separate tick (PathwayDB.routeSimple) that goes
 -- with any mode. Older saved choices carry over once: Best value was nil, so it becomes On a budget; Simple becomes On a
 -- budget with Simplify; the 0.37.14-0.37.23 checkboxes likewise.
+-- 2026-12-07 (user): On a budget is named Default; Big baller is out of the menu (it levelled by what crafts sell for:
+-- ~8,500g up front to end ~1,200g ahead, only if hundreds of crafts all sold; money-making is the Make profit tab).
+-- The planner keeps it as a hidden mode ("big", for tests that compare the two ways of picking); a saved Big baller
+-- choice moves to Default once.
 PW.ROUTE_MODES = {
-  { key = "budget", label = "On a budget",
-    tip = "The route that costs least to buy now. What you make is still priced (see Sell price options), but what it "
-      .. "might sell for doesn't pick the route." },
-  { key = "afford", label = "Within my gold",
-    tip = "Picks crafts like On a budget, but only as far as your gold goes now: the route stops where it runs out (the "
+  { key = "budget", label = "Default", short = "cheapest to buy now",
+    tip = "The cheapest way to level: crafts are picked by what their materials cost on the Auction House now. What you "
+      .. "make is still priced (see Sell price options), but what it might sell for doesn't change the route." },
+  { key = "afford", label = "Within my gold", short = "only as far as your gold goes",
+    tip = "Picks crafts like Default, but only as far as your gold goes now: the route stops where it runs out (the "
       .. "last step cut to the crafts you can pay for), and the shopping list has only that. As your gold grows, the route "
       .. "goes further." },
-  { key = "big", label = "Big baller",
-    tip = "Levels by making things worth selling: the least overall once what you make is sold (see Sell price options). "
-      .. "It can need thousands of gold up front, and you only get it back if what you make sells." },
 }
+local HIDDEN_BIG = { key = "big", label = "Sell what you make", short = "", tip = "" }
 local ROUTE_MODE = {}
 for _, m in ipairs(PW.ROUTE_MODES) do ROUTE_MODE[m.key] = m end
+ROUTE_MODE.big = HIDDEN_BIG
 function PW.RouteMode()
   local db = PathwayDB
   if not db then return ROUTE_MODE.budget end
@@ -387,6 +390,8 @@ function PW.RouteMode()
   db.profAfford, db.profBudget, db.profSimple = nil, nil, nil
   if db.routeMode == "simple" then db.routeMode, db.routeSimple = nil, true
   elseif db.routeMode == "budget" then db.routeMode = nil end
+  if db.routeMode == "big" and not db.routeBigGone then db.routeMode = nil end   -- (once: Big baller left the menu)
+  db.routeBigGone = true
   return ROUTE_MODE[db.routeMode] or ROUTE_MODE.budget
 end
 function PW.SetRouteMode(k)
@@ -981,7 +986,26 @@ function PW.RouteShopping(segs, prof, market, used)
   return list, total
 end
 
--- crafts worth making for money: profit after the AH cut, best first
+-- what one craft's materials cost to buy now, less what you have (bags, bank, mailbox) (user 2026-12-07: "the material
+-- cost should say the exact amount it will cost to buy them right now, excluding what they have"): the cost to buy, and
+-- what the ones you have would have cost. skip: a material left out (a cooldown craft's own, counted apart). nil when one
+-- has no price.
+function PW.BuyCost(reagents, prof, market, skip)
+  local buy, have = 0, 0
+  for _, rg in ipairs(reagents or {}) do
+    if rg[1] ~= skip then
+      local mail = PW.Shop and PW.Shop.InMail and PW.Shop.InMail(rg[1]) or 0
+      local own = math.min(rg[2], (call(GetItemCount, rg[1], true) or 0) + mail)
+      local toBuy = rg[2] - own
+      local p = PW.UnitPrice(rg[1], market, prof, toBuy > 0 and toBuy or rg[2])
+      if not p then return nil end
+      buy, have = buy + p * toBuy, have + p * own
+    end
+  end
+  return buy, have
+end
+
+-- crafts worth making for money: profit after the AH cut, less what the materials cost to buy now, best first
 function PW.MoneyMakers(prof, rank, market)
   local prices = market and market.prices
   local out = {}
@@ -991,12 +1015,12 @@ function PW.MoneyMakers(prof, rank, market)
   for _, r in ipairs(PW.RECIPES[prof] or {}) do
     if r.product and r.learn <= rank and not cantGet(r, memo) then
       local sell = ahSell(r.product, market)
-      local cost = craftCost(r, market, prof, false)
+      local cost, have = PW.BuyCost(r.reagents, prof, market)
       if sell and cost then
         -- a craft making several sells several (user 2026-12-05: Fire Oil makes 2)
         local profit = sell * made(r) * AH_CUT - cost
         if profit > 0 then
-          out[#out + 1] = { r = r, sell = sell, count = made(r), cost = cost, profit = profit, known = known(r.spell),
+          out[#out + 1] = { r = r, sell = sell, count = made(r), cost = cost, have = have, profit = profit, known = known(r.spell),
             margin = cost > 0 and profit / cost or 1 }
         end
       end
@@ -1022,19 +1046,13 @@ function PW.CooldownUses(cc, market, max)
       if n and cantGet(r, memo) then n = nil end   -- (can't be had yet: skipped)
       local sell = n and r.product and r.spell ~= cc.spell and ahSell(r.product, market)
       if sell then
-        local other, ok = 0, true
-        for _, rg in ipairs(r.reagents) do
-          if rg[1] ~= cc.product then
-            local up = PW.UnitPrice(rg[1], market, p.name)
-            if not up then ok = false break end
-            other = other + up * rg[2]
-          end
-        end
-        if ok then
+        -- its other materials: what they cost to buy now, less what you have (user 2026-12-07)
+        local other, haveOther = PW.BuyCost(r.reagents, p.name, market, cc.product)
+        if other then
           local value = sell * made(r) * AH_CUT - other
           local rawValue = (raw or 0) * AH_CUT * n
           if value > rawValue then
-            out[#out + 1] = { r = r, prof = p.name, n = n, sell = sell, count = made(r), other = other, value = value,
+            out[#out + 1] = { r = r, prof = p.name, n = n, sell = sell, count = made(r), other = other, have = haveOther, value = value,
               rawValue = rawValue, raw = raw, extra = value - rawValue, perUnit = (value - rawValue) / n, known = known(r.spell),
               skillOK = p.rank >= (r.learn or 0) }
           end
@@ -1054,9 +1072,10 @@ function PW.CooldownCrafts(prof, rank, market)
   for _, cc in ipairs(PW.COOLDOWN_CRAFTS) do
     if cc.prof == prof then
       local sell = ahSell(cc.product, market)
-      local mats = 0
-      for _, rg in ipairs(cc.reagents) do mats = mats + (PW.UnitPrice(rg[1], market, prof) or 0) * rg[2] end
-      local e = { cc = cc, sell = sell, mats = mats, value = sell and (sell * AH_CUT - mats) or nil }
+      -- its materials: what they cost to buy now, less what you have (user 2026-12-07)
+      -- (a material with no price: no value, rather than counting it free; review 2026-12-07)
+      local mats, have = PW.BuyCost(cc.reagents, prof, market)
+      local e = { cc = cc, sell = sell, mats = mats, have = have, value = (sell and mats) and (sell * AH_CUT - mats) or nil }
       -- what's still needed first, each its own line on the page (user 2026-12-05: one long status line was cut off)
       e.needSkill = rank < cc.skill or nil
       e.needPattern = (cc.spell and not known(cc.spell)) or nil

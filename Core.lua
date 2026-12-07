@@ -244,6 +244,16 @@ SlashCmdList.PATHWAY = function(msg)
     PathwayDB.scanFull = not PathwayDB.scanFull or nil
     PW:Print(PathwayDB.scanFull and "The next scan runs the full 2 minutes of loading details and records them. /pw scanrec again to cancel."
       or "Full recording cancelled: the next scan ends as usual.")
+  elseif msg == "layers" then
+    -- what draws over the professions page (ProfessionsTab.lua), for Claude on the PC
+    PW:Print("layers: looking...")
+    local ok, r, why = pcall(PW.ProfLayersReport)
+    if not ok then PW:Print("layers: error: " .. tostring(r)); PathwayDB.profLayers = { error = tostring(r), at = time() }
+    elseif not r then PW:Print("layers: " .. why) else
+      PathwayDB.profLayers = r
+      PW:Print(("layers: page %s %d (alpha %s); %d frames over it, %d of %d frames unreadable. Saved: /reload to save for Claude."):format(
+        r.page.strata, r.page.level, tostring(r.page.alpha), #r.over, r.skipped or 0, r.frames or 0))
+    end
   elseif msg == "proffont" then
     -- the fonts, colours and letter spacing of the game's recipe page and Pathway's page (ProfessionsTab.lua)
     local r, why = PW.ProfFontReport()
@@ -254,8 +264,17 @@ SlashCmdList.PATHWAY = function(msg)
       PW:Print(("proffont: %d looks on the recipe list, %d on its details, %d on Pathway's page saved (%s). /reload to save for Claude."):format(
         #r.gameRecipeList, #r.gameSchematic, #r.pathway, key))
     end
+  elseif msg == "cutoff" or msg == "cutoff clear" then
+    -- text still cut with "..." while you played (user 2026-12-07: find the rest from real cases): saved by Widgets.setFit
+    if msg == "cutoff clear" then PathwayDB.cutoffs = nil; PW:Print("cutoff: cleared.") return end
+    local list = {}
+    for t, e in pairs(PathwayDB.cutoffs or {}) do list[#list + 1] = { t = t, n = e.n } end
+    table.sort(list, function(a, b) return a.n > b.n end)
+    if #list == 0 then PW:Print("cutoff: no text has been cut off yet.") return end
+    PW:Print(("cutoff: %d piece%s of text cut off (saved; /reload to save for Claude). The first few:"):format(#list, #list == 1 and "" or "s"))
+    for i = 1, math.min(5, #list) do PW:Print("  " .. list[i].t) end
   elseif msg == "help" then
-    PW:Print("/pw: upgrades on your Character window. /pw settings: choose your builds. /pw prof: professions (the Pathway tab in the profession window). /pw window: the settings and professions window. /pw scan: scan the Auction House (stand at it). /pw shop: the shopping list (at the AH). /pw refresh: look for upgrades again now. /pw world: vendor and quest item report. /pw talents, /pw frames: what it reads.")
+    PW:Print("/pw: upgrades on your Character window. /pw settings: choose your builds. /pw prof: professions (the Pathway tab in the profession window). /pw window: the settings and professions window. /pw scan: scan the Auction House (stand at it). /pw shop: the shopping list (at the AH). /pw refresh: look for upgrades again now. /pw world: vendor and quest item report. /pw talents, /pw frames: what it reads. /pw cutoff: text cut off with ... (cutoff clear to start again).")
   else
     PW:OpenCharacterTab()
   end

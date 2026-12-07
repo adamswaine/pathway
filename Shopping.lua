@@ -561,7 +561,8 @@ local function build()
       if not self.it then return end
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
       if self.it.e.link then pcall(GameTooltip.SetHyperlink, GameTooltip, self.it.e.link) else GameTooltip:SetText(self.it.name) end
-      GameTooltip:AddLine(("Needed: %d   You have: %d   Still to buy: %d"):format(self.it.e.need or 1, self.it.have, self.it.missing), 1, 1, 1)
+      -- (Have and Need are its columns: only what the list asks for in all; user 2026-12-07)
+      GameTooltip:AddLine(("Needed for the list: %d"):format(self.it.e.need or 1), 1, 1, 1)
       GameTooltip:AddLine("You have counts your bags and bank.", .6, .6, .6, true)
       if self.mail then GameTooltip:AddLine(self.mail .. " bought and waiting in your mailbox (counted as yours).", .4, 1, .4, true) end
       local it = self.it
@@ -612,7 +613,7 @@ function Shop.Refresh()
       r.check:Show(); r.check:SetChecked(fo.on)
       r.fold:Show()
       setFit(r.fold, (fo.open and "- " or "+ ") .. (fo.on and "" or GREY) .. fo.label .. (fo.on and "" or "|r") .. GREY .. "  (" .. #fo.items .. ")|r")
-      r.cost:SetText(fo.toBuy == 0 and (GREEN .. "Got all|r") or (fo.on and money(fo.cost) or (GREY .. money(fo.cost) .. "|r")))
+      setFit(r.cost, fo.toBuy == 0 and (GREEN .. "Got all|r") or (fo.on and money(fo.cost) or (GREY .. money(fo.cost) .. "|r")))
       r.sel:SetShown(false)
       r:Show()
     elseif v then
@@ -624,14 +625,17 @@ function Shop.Refresh()
       r.icon:SetTexture(call(C_Item and C_Item.GetItemIconByID or GetItemIcon, it.e.id) or 134400)
       r.icon:SetDesaturated(done or not it.on)
       local q = it.e.link and select(3, call(C_Item and C_Item.GetItemInfo or GetItemInfo, it.e.link))
-      setFit(r.name, (done or not it.on) and (GREY .. it.name .. "|r") or (qualityHex(q) .. it.name .. "|r"))
+      -- a long name: smaller first, then without "Pattern: " (the icon says what it is; user 2026-12-07)
+      local function nm(n) return (done or not it.on) and (GREY .. n .. "|r") or (qualityHex(q) .. n .. "|r") end
+      local bare = it.name:gsub("^%a+: ", "")
+      if not setFit(r.name, nm(it.name), bare ~= it.name) and bare ~= it.name then setFit(r.name, nm(bare)) end
       local mail = inMail(it.e.id)
       r.have:SetText((done and GREEN or "") .. it.have .. (done and "|r" or "")); r.need:SetText(done and (GREY .. "-|r") or it.missing)   -- still to buy (user 2026-12-06: "Need 20" read as buy 20 with 26 in her bags)
       r.mail = mail > 0 and mail or nil
-      r.cost:SetText(done and (GREEN .. (mail > 0 and "Got (mail)" or "Got") .. "|r") or (it.cost and ((it.on and "" or GREY) .. money(it.cost) .. (it.on and "" or "|r")) or GREY .. "?|r"))
+      setFit(r.cost, done and (GREEN .. (mail > 0 and "Got (mail)" or "Got") .. "|r") or (it.cost and ((it.on and "" or GREY) .. money(it.cost) .. (it.on and "" or "|r")) or GREY .. "?|r"))
       -- the vendor's, green where it's cheaper than the AH (or the AH has none)
       local vCheaper = it.vcost and (not it.cost or it.vcost < it.cost)
-      r.vend:SetText((done or not it.vcost) and (GREY .. "-|r") or (((vCheaper and it.on) and GREEN or GREY) .. money(it.vcost) .. "|r"))
+      setFit(r.vend, (done or not it.vcost) and (GREY .. "-|r") or (((vCheaper and it.on) and GREEN or GREY) .. money(it.vcost) .. "|r"))
       r.sel:SetShown(Shop.lastSearched == it.e.key)
       r:Show()
     else
