@@ -281,33 +281,19 @@ function PW.PatternBuy(spell)
   return pv, nil
 end
 
--- Sell price (user 2026-12-06; was "Make back", one vendor/AH toggle): what a route's crafts fetch, by the mode chosen
--- under Sell price options (PathwayDB.sellMode): a vendor's price, or the Auction House price (less its 5% cut) for up
--- to a few, more, or all of each thing made, the rest at the vendor's. Never under the vendor's price; an item with no
--- AH price is the vendor's. The route is picked with it.
+-- Sell price (user 2026-12-08, was a list of modes under Sell price options since 2026-12-06): what a route's crafts
+-- fetch, shown three ways side by side in the Shopping list's Sell columns, as Crafter's Journal does: a vendor's price (sure), half of what's made on the
+-- Auction House (somewhere in the middle; no fixed "sell 5" or "sell 20"), and all of it on the AH (the best case).
+-- The AH price is less its 5% cut, never under the vendor's; an item with no AH price is the vendor's. The route
+-- isn't picked with any of them (Default: what you buy now).
 local AH_CUT = 0.95
-PW.SELL_MODES = {
-  { key = "vendor", label = "Vendor only", short = "vendor", n = 0,
-    tip = "What a vendor pays: a sure floor, sold at once." },
-  { key = "few", label = "Vendor + a few on the AH", short = "AH x5", n = 5,
-    tip = "Up to 5 of each item at its Auction House price, the rest to a vendor." },
-  { key = "many", label = "Vendor + more on the AH", short = "AH x20", n = 20,
-    tip = "Up to 20 of each item at its Auction House price, the rest to a vendor: for selling slowly." },
-  { key = "ah", label = "All on the AH", short = "AH", n = math.huge,
-    tip = "Every one at its Auction House price (a vendor's where that's more): the most optimistic." },
+PW.SELL_WAYS = {
+  { key = "vendor", label = "Vendor", share = 0, tip = "Everything you make to a vendor: sure, sold at once." },
+  { key = "half", label = "Vendor + AH", share = 0.5, tip = "Half of each thing you make on the Auction House, the rest to a vendor." },
+  { key = "ah", label = "AH", share = 1, tip = "Every one sold on the Auction House: the best case, if they all sell." },
 }
-local MODE = {}
-for _, m in ipairs(PW.SELL_MODES) do MODE[m.key] = m end
--- the chosen mode (0.35.0's toggle: makeBackAH true was "a few")
-function PW.SellMode()
-  local db = PathwayDB
-  local k = db and (db.sellMode or (db.makeBackAH and "few")) or "vendor"
-  return MODE[k] or MODE.vendor
-end
-function PW.SetSellMode(k)
-  if PathwayDB and MODE[k] then PathwayDB.sellMode = k; PathwayDB.makeBackAH = nil end
-end
-function PW.MakeBackAH() return PW.SellMode().n > 0 end
+-- the hidden "Sell what you make" route mode (tests only) credits up to this many of each thing at the AH price
+local BIG_CAP = 20
 -- an AH price to sell at: only with a few listed (user 2026-12-06: one Minor Mana Potion listed at 25g made a route
 -- step "sell" 52 of them for 475g). With the scan's depth (Pathway's own scan): nil when fewer than MIN_LISTED are up,
 -- with how many and at what. Without depth (Auctionator's prices) the price as it is.
@@ -321,33 +307,42 @@ function PW.AHSellPrice(id, market)
     local n = 0
     for _, e in ipairs(ladder) do n = n + (e[2] or 0) end
     if n < MIN_LISTED then return nil, n, p end
+  elseif market.listed and PW.PRODUCT_IDS[id] then
+    -- a crafted item: how many the scan saw (0.37.68+; user 2026-12-08: a bag "sells" for 1000g off one listing)
+    local n = market.listed[id] or 0
+    if n < MIN_LISTED then return nil, n, p end
   end
   return p
 end
 local ahSell = PW.AHSellPrice
 
--- the extra over the vendor for n made, and how many of them count at the AH price
-local function ahExtra(id, market, n)
-  local cap = PW.SellMode().n
-  if cap <= 0 then return 0, 0 end
+-- what crafts make: the scan counts their listings (Scan.lua), so a lone listing isn't taken as a sell price
+PW.PRODUCT_IDS = {}
+for _, list in pairs(PW.RECIPES or {}) do
+  for _, r in ipairs(list) do if r.product then PW.PRODUCT_IDS[r.product] = true end end
+end
+
+-- the extra over the vendor for n made when a share of them (0 to 1) sells at the AH price, and how many that is
+local function ahExtra(id, market, n, share)
+  if not share or share <= 0 then return 0, 0 end
   local p = ahSell(id, market)
   if not p then return 0, 0 end
   local gap = p * AH_CUT - (vendorSell(id) or 0)
   if gap <= 0 then return 0, 0 end
-  local sold = math.min(n, cap)
+  local sold = n * share
   return gap * sold, sold
 end
 
--- what a route step makes back: a vendor's price for each made, plus the AH estimate when it's on (above). nil for an
--- intermediate kept for later steps (a bolt), or while the game hasn't loaded the item. Also: the vendor's price each,
--- and how many count at the AH price.
-function PW.SellBack(sg, prof, market)
+-- what a route step makes back: a vendor's price for each made, plus the AH extra for a share of them (0 vendor, the
+-- default; 0.5 half; 1 all). nil for an intermediate kept for later steps (a bolt), or while the game hasn't loaded
+-- the item. Also: the vendor's price each, and how many count at the AH price.
+function PW.SellBack(sg, prof, market, share)
   local r = sg and sg.r
   if not r or not r.product or (sg.crafts or 0) <= 0 then return nil end
   if PW.CREATES and PW.CREATES[prof] and PW.CREATES[prof][r.spell] then return nil end
   local each = vendorSell(r.product)
   local n = sg.crafts * made(r)
-  local extra, sold = ahExtra(r.product, market or (PW.PriceData and PW:PriceData()), n)
+  local extra, sold = ahExtra(r.product, market or (PW.PriceData and PW:PriceData()), n, share)
   if (not each or each <= 0) and extra <= 0 then return nil end
   return (each or 0) * n + extra, each, sold
 end
@@ -370,7 +365,7 @@ end
 PW.ROUTE_MODES = {
   { key = "budget", label = "Default", short = "cheapest to buy now",
     tip = "The cheapest way to level: crafts are picked by what their materials cost on the Auction House now. What you "
-      .. "make is still priced (see Sell price options), but what it might sell for doesn't change the route." },
+      .. "make is still priced (vendor, half on the AH, all on the AH), but what it might sell for doesn't change the route." },
   { key = "afford", label = "Within my gold", short = "only as far as your gold goes",
     tip = "Picks crafts like Default, but only as far as your gold goes now: the route stops where it runs out (the "
       .. "last step cut to the crafts you can pay for), and the shopping list has only that. As your gold grows, the route "
@@ -401,6 +396,34 @@ function PW.SetRouteMode(k)
   end
 end
 function PW.ProfBudget() return PW.RouteMode().key ~= "big" end
+
+-- Goal (user 2026-12-08: "i want to get to 250 and then the route will adapt"): the skill the route plans to, per
+-- character and profession. Without one: the rank's cap (at the cap, the next 25; not learned, the whole way).
+-- A goal reached (or at or below your skill) is dropped.
+function PW.ProfGoal(prof, rank)
+  local cd = PW.CharData and PW:CharData()
+  local g = cd and cd.profGoals and cd.profGoals[prof]
+  if g and rank and g <= rank then cd.profGoals[prof] = nil; g = nil end
+  return g
+end
+function PW.SetProfGoal(prof, g)
+  local cd = PW.CharData and PW:CharData()
+  if not cd or not prof then return end
+  g = tonumber(g)
+  if g then g = math.floor(g) end
+  if g and (g < 2 or g > 300) then g = math.max(2, math.min(300, g)) end
+  cd.profGoals = cd.profGoals or {}
+  cd.profGoals[prof] = g
+end
+-- the skill the route plans to for a profession entry p ({ name, rank, max, unlearned }), and whether it's the usual
+function PW.RouteTarget(p)
+  local usual = p.max
+  if p.rank >= p.max then usual = math.min(300, p.rank + 25) end
+  if p.unlearned then usual = 300 end
+  local g = PW.ProfGoal(p.name, p.rank)
+  if g and g > p.rank then return g, false end
+  return usual, true
+end
 -- Simplify (user 2026-12-06: "suggesting like 4 crafts when one might be enough"): fewer changes of craft. The current
 -- craft is kept while it still levels you at least 1 time in 3 and costs at most 3x the cheapest (or 3s a point more); a
 -- change picks, among those near the cheapest, the one that stays useful longest (its grey highest)
@@ -477,11 +500,6 @@ local function craftCost(r, market, prof, credit, need, crafts, noAH)
     if mk then total = total - (PW.UnitPrice(mk, market, prof, need and need[mk]) or 0) * (r.count or 1)
     else
       total = total - (vendorSell(r.product) or 0) * (r.count or 1)
-      if r.product and PW.MakeBackAH() and not noAH then
-        -- the AH share, spread over every craft of it the route makes
-        local c = math.max(1, crafts or 1)
-        total = total - ahExtra(r.product, market, c * made(r)) / c
-      end
     end
   end
   return total
@@ -722,7 +740,7 @@ local function plan(recipes, market, prof, rank, target, need, follow, craftsBy,
   -- item the route makes (user 2026-12-06: credited over the whole route and recomputed per pass, Cerulean Dye
   -- flipped between "pays for itself" and "dear" and the route ended on 42g of it), and none On a budget
   local costs, gaps, sold = {}, {}, {}
-  local cap = (not PW.ProfBudget()) and PW.SellMode().n or 0
+  local cap = (not PW.ProfBudget()) and BIG_CAP or 0
   local simple = PW.ProfSimple()
   local function costOf(r)
     local c = costs[r]
@@ -964,7 +982,7 @@ function PW.RouteShopping(segs, prof, market, used)
       end
     end
   end
-  local list, total = {}, 0
+  local list, total, listed = {}, 0, {}
   for id, qty in pairs(buy) do
     if need[id] == nil then   -- raw material added by making intermediates: your own stock counts too
       local h = math.min(qty, owned(id))
@@ -976,10 +994,13 @@ function PW.RouteShopping(segs, prof, market, used)
       local cost = p and p * qty or nil
       total = total + (cost or 0)
       list[#list + 1] = { id = id, name = itemName(id), qty = qty, unit = p, cost = cost, how = how or "not on the AH", have = have[id] }
+      listed[id] = true
     end
   end
+  -- "you have them" only when none are left to buy: some to buy is one line, what you have in its tooltip (user
+  -- 2026-12-08: Bottle of Dalaran Noir x20 and "covered" both shown, some of them in the mailbox)
   for id, h in pairs(have) do
-    if not buy[id] or buy[id] <= h then list[#list + 1] = { id = id, name = itemName(id), qty = 0, have = h, cost = 0, how = "you have them" } end
+    if not listed[id] then list[#list + 1] = { id = id, name = itemName(id), qty = 0, have = h, cost = 0, how = "you have them" } end
   end
   if used then for id, h in pairs(have) do used[id] = (used[id] or 0) + h end end
   table.sort(list, function(a, b) return (a.cost or 0) > (b.cost or 0) end)
@@ -1096,6 +1117,9 @@ function PW.CooldownCrafts(prof, rank, market)
           start, dur = call(C_Container and C_Container.GetItemCooldown, cc.item)
           if not start then start, dur = call(GetItemCooldown, cc.item) end
         end
+        -- the game's clock wraps every 2^32 ms (~1193 h): a cooldown started before the wrap reads as starting in
+        -- the future, so take the wrap off, as Blizzard's cooldown code does (user 2026-12-08: Mooncloth "Ready in 1252h")
+        if start and start > GetTime() then start = start - 2 ^ 32 / 1000 end
         local left = (start and dur and dur > 1.5) and (start + dur - GetTime()) or 0
         if left > 0 then
           e.status = ("Ready in %dh %02dm"):format(math.floor(left / 3600), math.floor(left % 3600 / 60))

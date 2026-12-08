@@ -302,6 +302,7 @@ local function specOf(class, key)
   for _, b in ipairs(PW.BUILDS[class or ""] or {}) do if b.key == key then return b end end
 end
 local function copy(w) local t = {} for k, v in pairs(w) do t[k] = v end return t end
+PW.ARMOR_PER_STA = 0.03
 
 -- one build: a spec and an activity -> { key, title, priority, source, unverified, w }
 function PW.BuildFor(class, specKey, actKey)
@@ -324,10 +325,16 @@ function PW.BuildFor(class, specKey, actKey)
     w.hit = (spec.w.hit or 0) * act.hit
     if w.hit == 0 then w.hit = nil end
   end
+  -- armour outside raids (user 2026-12-08: a Paladin was offered cloth caster gear, as no levelling set weighed armour):
+  -- 1 armour is worth about 0.03 Stamina in survival against melee mobs (armour/(armour + 400 + 85 x level) at
+  -- levels 30-50; Pathway's estimate), so it scales with the build's own Stamina weight
+  local addArmor = actKey ~= "raid" and not w.armor and w.sta
+  if addArmor then w.armor = w.sta * PW.ARMOR_PER_STA end
   if actKey == "raid" and spec.careful and PW.HasTalent("Careful Aim") then for k, v in pairs(spec.careful) do w[k] = v end end
   if actKey ~= "raid" and class == "HUNTER" and PW.HasTalent("Careful Aim") then w.int = math.max(w.int or 0, w.agi or 0) end
   local priority = src.priority
   if actKey == "dungeon" and w.hit then priority = priority .. ", plus some hit for dungeon bosses" end
+  if addArmor then priority = priority .. "; armour counts as part Stamina" end
   -- the player's own weights (Advanced: stat weights) on top of the suggested ones
   local key = specKey .. ":" .. actKey
   local schools = schoolsOf(class, specKey, actKey)

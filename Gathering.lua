@@ -15,7 +15,7 @@ PW.GATHER = {
       { 115, 170, "Hillsbrad Foothills, Wetlands or Stonetalon Mountains", { 2453, 3355, 3356, 3357 } },
       { 170, 205, "Stranglethorn Vale or Arathi Highlands", { 3818, 3821, 3358 } },
       { 205, 225, "Alterac Mountains, Tanaris or Searing Gorge", { 3819, 4625, 8831 } },
-      { 225, 300, "Wowhead has no zone route past 225 yet", { 8836, 8838, 8839, 8845, 8846 }, fdb = true },
+      { 225, 300, "Wowhead has no zone route past 225 yet", { 8836, 8838, 8839, 8845, 8846, 13464, 13463, 13465, 13466, 13467, 13468 }, fdb = true },
     },
   },
   -- what you catch per band: Wowhead Forever's zone fishing tables (2026-12-05), the most caught first: starter zones
@@ -68,6 +68,12 @@ PW.GATHER_KNOWN = { Herbalism = true, Fishing = true, Mining = true, Skinning = 
 -- skill range (PW.FDB.GATHER: the most nodes or beasts you can gather there; spawns are Classic data until players
 -- see them in Forever). A band marked fdb is split at ForeverDB's range edges, each part with its zones; the band's
 -- items and its note in brackets stay.
+-- the skill an item needs to gather (herbs: Data_Herbs.lua, Wowhead Forever's node tooltips), and where most grow
+function PW.GatherSkill(prof, id)
+  local h = prof == "Herbalism" and PW.HERB_NODES and PW.HERB_NODES[id]
+  if h then return h[1], h[2] end
+end
+
 local function fdbBands(prof, b)
   local ranges = PW.FDB and PW.FDB.GATHER and PW.FDB.GATHER[prof]
   if not ranges then return { b } end
@@ -79,7 +85,17 @@ local function fdbBands(prof, b)
       local zones = {}
       for i = 3, #r do zones[#zones + 1] = r[i] end
       local text = #zones > 1 and (table.concat(zones, ", ", 1, #zones - 1) .. " or " .. zones[#zones]) or (zones[1] or "?")
-      out[#out + 1] = { lo, hi, text .. (note and (" " .. note) or ""), b[4], fdb = true }
+      -- only what you can pick in this part (user 2026-12-08: Ghost Mushroom and Gromsblood shown at 225 under
+      -- Stranglethorn Vale): needs at most its top, from 30 under its start (herbs stay yellow a while)
+      local items
+      if b[4] then
+        items = {}
+        for _, id in ipairs(b[4]) do
+          local sk = PW.GatherSkill(prof, id)
+          if not sk or (sk <= hi and sk >= lo - 30) then items[#items + 1] = id end
+        end
+      end
+      out[#out + 1] = { lo, hi, text .. (note and (" " .. note) or ""), items, fdb = true }
     end
   end
   return #out > 0 and out or { b }
@@ -109,7 +125,10 @@ function PW.GatherBands(prof, rank)
   return g, cur or g.bands[#g.bands], nxt
 end
 
--- herbs (or other gathered items) you can gather now, best price first
+-- herbs (or other gathered items) you can gather now, best price first. An item with a known skill (herbs) counts by
+-- its own skill, not its band's start (user 2026-12-08: at 225, Sungrass 230 and Gromsblood 250 were "gatherable");
+-- those up to SOON points above you come after, marked later, so you see what's next.
+local SOON = 25
 function PW.GatherPrices(prof, rank, market)
   local g = PW.GATHER[prof]
   local prices = market and market.prices
@@ -117,15 +136,24 @@ function PW.GatherPrices(prof, rank, market)
   if not g or not prices then return out end
   local seen = {}   -- an item in more than one band (Light Leather) once, with the highest band you reach
   for _, b in ipairs(g.bands) do
-    if b[4] and b[1] <= rank then
+    if b[4] then
       for _, id in ipairs(b[4]) do
-        if prices[id] then
+        local sk, zone = PW.GatherSkill(prof, id)
+        local ok = sk and sk <= rank + SOON or (not sk and b[1] <= rank)
+        if ok and prices[id] then
           if seen[id] then seen[id].band = b
-          else seen[id] = { id = id, price = prices[id], band = b }; out[#out + 1] = seen[id] end
+          else
+            seen[id] = { id = id, price = prices[id], band = b, skill = sk, zone = zone, later = (sk and sk > rank) or nil }
+            out[#out + 1] = seen[id]
+          end
         end
       end
     end
   end
-  table.sort(out, function(a, b) return a.price > b.price end)
+  table.sort(out, function(a, b)
+    if (a.later or false) ~= (b.later or false) then return not a.later end
+    if a.later then return a.skill < b.skill end
+    return a.price > b.price
+  end)
   return out
 end

@@ -5,7 +5,7 @@ An in-game advisor for **World of Warcraft: Forever**: gear upgrades for your bu
 ## What it does
 
 - **Upgrades** (a tab on the Character window, `/pw`): for each slot, the best upgrades for your spec and what you play, from an Auction House scan (or Auctionator's), vendors, quest rewards and boss drops. Try items on to see the difference, put Auction House items on a shopping list, or mark vendors and quest givers on your map.
-- **Professions** (a Pathway tab in the profession window, `/pw prof`): the cheapest levelling route from Auction House prices, step by step, with the patterns to buy and the next rank to train; **What makes money**: the crafts and cooldown crafts that sell for more than their materials cost to buy now, with waypoints to the patterns you'd need; for gathering professions, where to go for your skill and what sells best. Each route step can go on the shopping list.
+- **Professions** (a Pathway tab in the profession window, `/pw prof`): the cheapest levelling route from Auction House prices, step by step, to the usual next cap or a skill you type in, with the patterns to buy and the next rank to train; **What makes money**: the crafts and cooldown crafts that sell for more than their materials cost to buy now, with waypoints to the patterns you'd need; for gathering professions, where to go for your skill and what sells best (herbs by the zone they grow in most). Each route step can go on the shopping list.
 - **Shopping list** (`/pw shop`): opens beside the Auction House, in folders per profession, and counts what you've bought while it waits in your mailbox.
 - **Auction House scan**: one full scan, with its progress on the Pathway Scan button.
 
@@ -27,7 +27,7 @@ Optional, read in game when installed: [QuestieDB](https://github.com/Questie/Qu
 
 ## Data
 
-Data from ForeverDB.net (https://foreverdb.net): trainers, recipe and rank prices, pattern vendors and quests, gathering zones, dungeon loot. Recipe, zone and pattern details also come from Wowhead's WoW Forever pages. QuestieDB is only read while the game runs; none of its data is copied into Pathway.
+Data from ForeverDB.net (https://foreverdb.net): trainers, recipe and rank prices, pattern vendors and quests, gathering zones, dungeon loot. Recipe, zone, pattern and herb node details also come from Wowhead's WoW Forever pages. QuestieDB is only read while the game runs; none of its data is copied into Pathway.
 
 ## Licence
 

@@ -74,6 +74,7 @@ local function itemIcon(id) return call(C_Item and C_Item.GetItemIconByID or Get
 -- (Route, Shopping list, ...). TOP_Y: where the boxes start, below the portrait (which sits over the page's top-left
 -- corner: 2026-12-04 screenshot, it covered the title).
 local PAD, PROF_W, TITLE_X, TOP_Y, FOOT_H, LINE_H, HEAD_H, MAX_LINES, MAX_BOXES = 12, 170, 76, -66, 10, 26, 36, 40, 4
+local SHOP_ICON = "Interface\\GossipFrame\\VendorGossipIcon"   -- (the Shopping list's add button: a bag of coins)
 local INFO_ICON = "Interface\\FriendsFrame\\InformationIcon"
 local LIST_X = PAD + PROF_W + 10
 local LIST_BASE_W = 673 - 8 - LIST_X - PAD   -- the list's width on a 673-wide page (the game's own profession page)
@@ -84,7 +85,7 @@ local inactiveBtns, inactiveHead = {}, nil
 -- by its title, for the profession shown
 local scrollAt, scrollProf, lastList = {}, nil, nil
 local setLines
-local addRouteBtn, profHead, profBox, measurer, unavailBox, creditFs, goldFs, modeBtn
+local addRouteBtn, profHead, profBox, measurer, unavailBox, creditFs, goldFs, modeBtn, goalBox
 local waitingNames = false   -- an item name the game hadn't loaded yet: paint again when it arrives
 local TAB_KEY = "Pathway"
 -- Pathway's own icon, as on the Character window's tab (user 2026-12-05: the official logo; was a recipe book)
@@ -224,6 +225,39 @@ local function buildPage(pf)
     end)
     profBtns[i] = b
   end
+  -- the skill the route plans to (user 2026-12-08: "a simple target level box next to the current level"): one box,
+  -- put on the picked profession's row beside its skill; empty or Escape goes back to the usual (the rank's cap)
+  goalBox = tryCreate("EditBox", nil, profBox, { "InputBoxTemplate" })
+  goalBox:SetSize(34, 18)
+  if goalBox.SetAutoFocus then goalBox:SetAutoFocus(false) end
+  if goalBox.SetNumeric then goalBox:SetNumeric(true) end
+  if goalBox.SetMaxLetters then goalBox:SetMaxLetters(3) end
+  if goalBox.SetJustifyH then goalBox:SetJustifyH("CENTER") end
+  if goalBox.SetFontObject then goalBox:SetFontObject("GameFontHighlightSmall") end
+  goalBox.label = text(profBox, "GameFontDisableSmall"); goalBox.label:SetText("to")   -- (short: "231 / 300  to [250]")
+  goalBox.label:SetPoint("RIGHT", goalBox, "LEFT", -7, 0)
+  local function setGoal(self)
+    if not self.prof then return end
+    PW.SetProfGoal(self.prof, tonumber(self:GetText() or ""))
+    PW.routeCache = nil
+    PW:PaintProfessions()
+  end
+  goalBox:SetScript("OnEnterPressed", function(self) setGoal(self); if self.ClearFocus then self:ClearFocus() end end)
+  goalBox:SetScript("OnEscapePressed", function(self)
+    PW.SetProfGoal(self.prof, nil); PW.routeCache = nil
+    if self.ClearFocus then self:ClearFocus() end
+    PW:PaintProfessions()
+  end)
+  goalBox:SetScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
+  goalBox:SetScript("OnEditFocusLost", function(self) if self.HighlightText then self:HighlightText(0, 0) end; setGoal(self) end)
+  goalBox:SetScript("OnEnter", function(self)
+    showTip(self, { "Goal", "The skill the route plans to. Type one (up to 300) and press Enter; the route and shopping list "
+      .. "change to get you there, with any rank to train on the way. Empty it (or press Escape) to plan to your rank's cap again.",
+      self.isDefault and (GREY .. "Now: your rank's cap, the usual.|r") or nil })
+  end)
+  goalBox:SetScript("OnLeave", hideTip)
+  goalBox:Hide(); goalBox.label:Hide()
+  PW._goalBox = goalBox   -- (for tests)
   -- Not learned (user 2026-12-06): the main professions you don't have, folded under a header line (one line until
   -- opened), each a compact row; picking one shows a preview from skill 1
   inactiveHead = CreateFrame("Button", nil, profBox)
@@ -459,8 +493,14 @@ function setLines(list)
   local CW = { math.floor(34 + extra * .1), math.floor(78 + extra * .2), math.floor(78 + extra * .2) }
   -- Make profit's columns (user 2026-12-07: columns as the route's): Sells, Materials, Profit, all money, so all wide
   local CWM = { CW[3], CW[3], CW[3] }
-  local function cwOf(e) return e.wide and CWM or CW end
-  local function colsW(e) local c = cwOf(e) return c[1] + c[2] + c[3] end
+  -- the Shopping list's (user 2026-12-08: three Sell columns, the Add to AH List button a small shopping icon): Qty,
+  -- Costs, Sell vendor, vendor + AH, AH; the icon's slot instead of a button's
+  local SW = math.floor(64 + extra * .12)
+  local CWS = { math.floor(34 + extra * .08), math.floor(66 + extra * .15), SW, SW, SW }
+  local IBW = 30
+  local function cwOf(e) return e.shop and CWS or e.wide and CWM or CW end
+  local function colsW(e) local c, t = cwOf(e), 0 for k = 1, #c do t = t + c[k] end return t end
+  local function slotW(e) return e.shop and IBW or BW end
   -- each row's height in lines: two when its text won't fit on one
   for _, g in ipairs(groups) do
     for _, e in ipairs(g.rows) do
@@ -468,7 +508,7 @@ function setLines(list)
         e.span = fitsOne(e.note, listW - 20 - 32 - (e.button and BW or 0), "GameFontHighlightSmall") and 1 or 2
       else
         local tw = listW - 20 - 28 - (e.indent or 0) - (e.cols and colsW(e) or ((e.costCol or (e.right and e.right ~= "")) and RW or 6))
-          - ((e.button or e.cols or e.costCol) and BW or 0)
+          - ((e.button or e.cols or e.costCol) and slotW(e) or 0)
         e.span = (fitsOne(e.left, tw, ROW_FONT) and fitsOne(e.sub, tw, SUB_FONT)) and 1 or 2
       end
     end
@@ -582,7 +622,7 @@ function setLines(list)
             l.treeV:Hide(); l.treeH:Hide()
           end
           local rightW = (e.cols and colsW(e) or ((e.costCol or (e.right and e.right ~= "")) and RW or 6))
-            + ((e.button or e.cols or e.costCol) and BW or 0)
+            + ((e.button or e.cols or e.costCol) and slotW(e) or 0)
           l.right:SetWidth(RW - 4)
           l.left:ClearAllPoints(); l.sub:ClearAllPoints()
           if e.note then
@@ -606,7 +646,28 @@ function setLines(list)
             wrapText(l.sub, e.sub, SUB_FONT, false)
           end
           -- a button at the row's end (Add waypoint, Add to list)
-          if e.button then
+          -- the Shopping list's small shopping icon in place of Add to AH List (user 2026-12-08): a tick once added
+          if e.button and e.shop then
+            if not l.ibtn then
+              l.ibtn = CreateFrame("Button", nil, l)
+              l.ibtn:SetSize(22, 22)
+              l.ibtn.tex = l.ibtn:CreateTexture(nil, "ARTWORK"); l.ibtn.tex:SetAllPoints(); l.ibtn.tex:SetTexture(SHOP_ICON)
+              l.ibtn.tick = l.ibtn:CreateTexture(nil, "OVERLAY"); l.ibtn.tick:SetSize(16, 16)
+              l.ibtn.tick:SetPoint("BOTTOMRIGHT", l.ibtn, "BOTTOMRIGHT", 5, -5); l.ibtn.tick:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+              if l.ibtn.SetHighlightTexture then l.ibtn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD") end
+              l.ibtn:SetScript("OnClick", function(self) if self.act then self.act(self) end end)
+              l.ibtn:SetScript("OnEnter", function(self) if self.tipLines then showTip(self, self.tipLines) end end)
+              l.ibtn:SetScript("OnLeave", hideTip)
+            end
+            l.ibtn:ClearAllPoints(); l.ibtn:SetPoint("RIGHT", l, "RIGHT", -4, 0)
+            l.ibtn.act = e.button.onClick; l.ibtn.tipLines = e.button.tip; l.ibtn.label = e.button.text
+            l.ibtn.tick:SetShown(e.button.on == true)
+            if l.ibtn.SetFrameLevel then l.ibtn:SetFrameLevel((l.GetFrameLevel and l:GetFrameLevel() or 0) + 2) end
+            l.ibtn:Show()
+          elseif l.ibtn then
+            l.ibtn:Hide()
+          end
+          if e.button and not e.shop then
             if not l.btn then
               l.btn = button(l, 112, e.button.text)
               l.btn:SetScript("OnClick", function(self) if self.act then self.act(self) end end)   -- (the button: a menu opens under it)
@@ -632,7 +693,7 @@ function setLines(list)
           end
           -- the right column: one line, or two (right over right2)
           local rAnchor, rPoint, rX = l, "RIGHT", e.costCol and -(BW + 6) or -4
-          if not e.button and l.btn then l.btn:Hide() end
+          if (not e.button or e.shop) and l.btn then l.btn:Hide() end
           local lift = e.right2 and 7 or 0
           l.right:ClearAllPoints(); l.right:SetPoint("RIGHT", rAnchor, rPoint, rX, lift)
           setFit(l.right, (not e.cols) and e.right or "")
@@ -653,22 +714,29 @@ function setLines(list)
               ln:Hide()
             end
           end
-          local x = -(BW + 2)
+          local x = -(slotW(e) + 2)
           local cw = cwOf(e)
-          colLine(4, x)   -- between Make back and the buttons
-          for k = 3, 1, -1 do
+          colLine("edge", x)   -- between the last column and the buttons
+          for k = 5, 1, -1 do
             local fs = l.colFs[k]
             if not fs then fs = text(l, ROW_FONT, "RIGHT"); l.colFs[k] = fs end
-            if e.cols then
+            if e.cols and cw[k] then
               fs:ClearAllPoints(); fs:SetPoint("RIGHT", l, "RIGHT", x - 4, 0); fs:SetWidth(cw[k] - 8)
-              if fs.SetFontObject then fs:SetFontObject(e.colhead and "GameFontNormalSmall" or ROW_FONT) end
-              setFit(fs, e.cols[k] or "")
+              fs.pwFont = ROW_FONT   -- (as before: setFit puts the row font back, headings gold by colour)
+              -- a heading too long for its column: its short form, { long, short } (user 2026-12-08)
+              local c = e.cols[k] or ""
+              if type(c) == "table" then
+                if not setFit(fs, c[1], true) then setFit(fs, c[2]) end
+              else
+                setFit(fs, c)
+              end
               fs:Show()
+              x = x - cw[k]
+              colLine(k, x)   -- the column's left edge
             else
               fs:Hide()
+              if l.colLines[k] then l.colLines[k]:Hide() end
             end
-            x = x - cw[k]
-            colLine(k, x)   -- the column's left edge
           end
           -- a thin line above a step, between one step's materials and the next (user 2026-12-05: separation)
           if not l.div then
@@ -1145,8 +1213,22 @@ local function paintProfessions()
     PW.profName = PW.profName or (profs[1] and profs[1].name)
   end
   local y = -HEAD_H - 2
+  goalBox:Hide(); goalBox.label:Hide()
   for i, b in ipairs(profBtns) do
     local p = profs[i]
+    -- the Goal box beside the picked profession's skill (a crafting one with a route: Level up)
+    if p and p.name == PW.profName and not p.unlearned and p.data and PW.RECIPES and PW.RECIPES[p.name]
+        and (PW.profView or 1) == 1 then
+      local tgt, usual = PW.RouteTarget(p)
+      goalBox.prof, goalBox.isDefault = p.name, usual
+      if not (goalBox.HasFocus and goalBox:HasFocus()) then goalBox:SetText(tostring(tgt)) end
+      if goalBox.SetTextColor then
+        if usual then goalBox:SetTextColor(.6, .6, .6) else goalBox:SetTextColor(1, 1, 1) end
+      end
+      goalBox:ClearAllPoints(); goalBox:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -6, 4)
+      if goalBox.SetFrameLevel then goalBox:SetFrameLevel((b.GetFrameLevel and b:GetFrameLevel() or 0) + 3) end
+      goalBox:Show(); goalBox.label:Show()
+    end
     if p then
       b.prof = p.name
       b.icon:SetTexture(p.icon or 134400)
@@ -1254,7 +1336,12 @@ local function paintProfessions()
       if shown and shown[4] then
         list[#list + 1] = { header = ("What %s at %d-%d"):format(g.see or "grows", shown[1], shown[2]) }
         for _, id in ipairs(shown[4]) do
-          list[#list + 1] = { icon = itemIcon(id), left = nameOf(id), right = prices and prices[id] and money(prices[id]) or "" }
+          local sk, zone = PW.GatherSkill(p.name, id)
+          local later = sk and sk > p.rank
+          list[#list + 1] = { icon = itemIcon(id), left = later and (GREY .. nameOf(id) .. "|r") or nameOf(id), dim = later or nil,
+            right = prices and prices[id] and money(prices[id]) or "",
+            tip = sk and { nameOf(id), later and (RED .. "Needs " .. p.name .. " " .. sk .. ".|r") or { "Needs", p.name .. " " .. sk },
+              zone and { "Grows most in", zone } or nil, GREY .. "Skill and zone: Wowhead Forever.|r" } or nil }
         end
       end
     else
@@ -1266,9 +1353,18 @@ local function paintProfessions()
         -- gathering profession (user 2026-12-05)
         if e.band.fdb then usedFDB = true end
         -- (where it grows: in its tooltip; user 2026-12-07)
-        list[#list + 1] = { icon = itemIcon(e.id), left = nameOf(e.id), right = money(e.price),
-          tip = { nameOf(e.id), { "Skill", ("%d-%d"):format(e.band[1], e.band[2]) }, (e.band[3]:gsub("%s*%b()", "")),
-            GREY .. "The price is the cheapest listing on your Auction House; selling a stack may take a while.|r" } }
+        -- (a herb: its own skill and the zone most of it grows in, not the band's zones, which are where the most
+        -- herbs of the range grow; user 2026-12-08: Gromsblood read as growing in Stranglethorn Vale)
+        local tip
+        if e.skill then
+          tip = { nameOf(e.id), e.later and (RED .. "Needs " .. p.name .. " " .. e.skill .. ".|r") or { "Needs", p.name .. " " .. e.skill },
+            e.zone and { "Grows most in", e.zone } or nil, GREY .. "Skill and zone: Wowhead Forever.|r" }
+        else
+          tip = { nameOf(e.id), { "Skill", ("%d-%d"):format(e.band[1], e.band[2]) }, (e.band[3]:gsub("%s*%b()", "")) }
+        end
+        tip[#tip + 1] = GREY .. "The price is the cheapest listing on your Auction House; selling a stack may take a while.|r"
+        list[#list + 1] = { icon = itemIcon(e.id), left = e.later and (GREY .. nameOf(e.id) .. "|r") or nameOf(e.id), dim = e.later or nil,
+          right = money(e.price), tip = tip }
       end
     end
     -- the credit line here too (rank trainers and zones past 225 come from ForeverDB)
@@ -1290,17 +1386,17 @@ local function paintProfessions()
   end
   local list = {}
   if PW.profView == 1 then
-    -- Sell price (was Make back): what the crafts fetch, by the mode under Sell price options (user 2026-12-06)
-    local mode = PW.SellMode()
-    local MB = "Sell price (" .. mode.short .. ")"
-    local target = p.max
-    if p.rank >= p.max then target = math.min(300, p.rank + 25) end
-    if p.unlearned then target = 300 end   -- a preview: the whole way, every rank's training on the way
+    -- Sell price (was Make back), three ways in the Shopping list's columns (user 2026-12-08, was a mode under Sell price
+    -- options): to a vendor (sure), half on the AH and the rest to a vendor, all on the AH
+    local SELLS = { { "|cffffd100Sell Vendor|r", "|cffffd100Vendor|r" }, { "|cffffd100Sell Vendor + AH|r", "|cffffd100Vendor + AH|r" },
+      { "|cffffd100Sell AH|r", "|cffffd100AH|r" } }
+    -- the rank's cap, the next 25 at the cap, the whole way for a preview; or the Goal box's skill (user 2026-12-08)
+    local target = PW.RouteTarget(p)
     -- the route only changes with your skill, the prices or your bags: worked out once per change
     -- (any change to your bags: what you made or bought counts at once, user 2026-12-05; was the free slots, which a
     -- craft or a buy onto a stack you already have doesn't change)
     local key = table.concat({ p.name, p.rank, target, tostring(market and market.at), PW.bagGen or 0,
-      mode.key, PW.ProfBudget() and "budget" or "", PW.ProfSimple() and "simple" or "", p.unlearned and "preview" or "" }, "|")
+      PW.ProfBudget() and "budget" or "", PW.ProfSimple() and "simple" or "", p.unlearned and "preview" or "" }, "|")
     -- the route you're on stays (user 2026-12-05: "earlier she was told to make Barbaric Leggings, now she is told to
     -- buy a new pattern"): it's saved, re-priced from your skill and today's prices, and a cheaper one found since is
     -- offered beside it, to compare, rather than replacing it
@@ -1364,7 +1460,8 @@ local function paintProfessions()
       end
     end
     local function hide(sg) return (future(sg) and not showAll) or (nextOnly and sg ~= nextSg) end
-    local routeHead = { header = p.unlearned and "Route from skill 1" or "Route" }
+    local _, usualTarget = PW.RouteTarget(p)
+    local routeHead = { header = (p.unlearned and "Route from skill 1" or "Route") .. (usualTarget and "" or (" to " .. target)) }
     list[#list + 1] = routeHead
     -- a preview: where to learn it first, then every rank's training at its cap, between the steps
     local rankDone, rankSum = {}, 0
@@ -1434,7 +1531,9 @@ local function paintProfessions()
         -- what the step costs and what you make back selling what it makes to a vendor, both plainly on its line
         -- (user 2026-12-05: "Costs X", "Make back X"); what's kept for later steps (a bolt) says so instead
         -- (what it costs and makes back is on the step's Shopping list line, beside its button: user 2026-12-05)
-        local back, each, soldAH = PW.SellBack(sg, p.name, market)
+        local back, each = PW.SellBack(sg, p.name, market)
+        local half = PW.SellBack(sg, p.name, market, 0.5)
+        local allAH = PW.SellBack(sg, p.name, market, 1)
         local cost, kept = PW.StepCost(sg, p.name, market)
         -- taught by only a few trainers: which one, with a waypoint (user 2026-12-06: Guardian Gloves)
         local only = not (sg.known or needsPattern) and PW.RecipeTrainer(sg.r.spell) or nil
@@ -1449,21 +1548,23 @@ local function paintProfessions()
           tip[#tip + 1] = WARN .. "Not learned yet: " .. (teach and ("a trainer teaches it for " .. money(teach) .. ".") or "a trainer teaches it.") .. "|r"
         end
         -- (its cost is in the row's column: not again here, user 2026-12-07)
-        if back then
-          tip[#tip + 1] = { MB, money(back) }
-          tip[#tip + 1] = { "", ("a vendor pays %s each for the %d you make"):format(money(each or 0), sg.crafts * PW.CraftCount(sg.r)) }
-          if (soldAH or 0) > 0 then tip[#tip + 1] = { "", ("%d of them at the Auction House price (%s)"):format(soldAH, mode.label) } end
-          if cost then tip[#tip + 1] = { "So it really costs", money(math.max(0, cost - back)) } end
+        if back or allAH then
+          -- what it sells for three ways, and what it really costs each way (user 2026-12-08)
+          local n = sg.crafts * PW.CraftCount(sg.r)
+          tip[#tip + 1] = ("Selling the %d you make%s:"):format(n, each and each > 0 and (" (a vendor pays " .. money(each) .. " each)") or "")
+          for _, w in ipairs({ { "Sell Vendor", back or 0 }, { "Sell Vendor + AH", half or back or 0 }, { "Sell AH", allAH or back or 0 } }) do
+            tip[#tip + 1] = { w[1], money(w[2]) .. (cost and (GREY .. "   really costs " .. money(math.max(0, cost - w[2])) .. "|r") or "") }
+          end
         elseif kept then
           tip[#tip + 1] = "What it makes is used by later steps, so it isn't sold."
         elseif PW.NoVendorPrice(sg.r.product) then
-          tip[#tip + 1] = "Vendors don't buy it, so with Vendor only nothing is made back. It's still on the route because it's the cheapest way to level here. To count selling it, pick an Auction House option under Sell price options."
+          tip[#tip + 1] = "Vendors don't buy it and too few are on the Auction House to count on, so nothing is made back. It's still on the route because it's the cheapest way to level here."
         end
         -- an AH price left out: too few listed to count on (user 2026-12-06: one Minor Mana Potion at 25g)
         do
           local _, listed, thin = PW.AHSellPrice(sg.r.product, market)
-          if listed and mode.n > 0 then
-            tip[#tip + 1] = ("Only %d listed on the Auction House (at %s): too few to count on, so a vendor's price is used."):format(listed, money(thin))
+          if listed then
+            tip[#tip + 1] = ("Only %d listed on the Auction House (at %s): too few to count on, so a vendor's price is used for the AH figures."):format(listed, money(thin))
           end
         end
         if needsPattern then tip[#tip + 1] = "Needs its pattern first (the line above)." end
@@ -1511,31 +1612,18 @@ local function paintProfessions()
     local shopHead = { header = "Shopping list" }
     list[#list + 1] = shopHead
     -- the note first, always (user 2026-12-04)
-    -- Sell price options (user 2026-12-06: a list of modes rather than a toggle, so the difference is plain): the
-    -- route is picked with the one chosen
-    local function sellItems()
-      local out = {}
-      for _, m in ipairs(PW.SELL_MODES) do
-        out[#out + 1] = { text = m.label, checked = m.key == mode.key, tip = m.tip .. " The route is picked with it.",
-          onClick = function() PW.SetSellMode(m.key); PW.routeCache = nil; PW:PaintProfessions() end }
-      end
-      return out
-    end
     -- (the note went into the headings' tooltip, the button onto the banner: user 2026-12-07, the front clean)
     local averages = "Crafts are averages: buy a few extra. Prices cover the whole amount, deeper into the listings."
-    shopHead.button = { text = "Sell price options", onClick = function(btn) Widgets.menu(btn, sellItems()) end,
-        tip = { "Sell price: " .. mode.label, mode.tip, "Click to choose how what you make is priced: a vendor's price, or "
-          .. "some or all of it on the Auction House (less its 5% cut; an estimate). The route is picked with it." } }
     -- the whole route at once, inside its box (user 2026-12-04: the button sat above the boxes): every step not yet on
     -- the list, or all of them off again once they all are
     -- (user 2026-12-05: no Whole route line; its Add all button sits on the column headings instead)
     local steps = {}
-    local allRow = { colhead = true, left = "|cffffd100Step|r",   -- all the headings gold (user 2026-12-05)
-      cols = { "|cffffd100Qty|r", "|cffffd100Costs|r", "|cffffd100" .. MB .. "|r" } }   -- which prices, said plainly (user 2026-12-06)
+    local allRow = { colhead = true, shop = true, left = "|cffffd100Step|r",   -- all the headings gold (user 2026-12-05)
+      cols = { "|cffffd100Qty|r", "|cffffd100Costs|r", SELLS[1], SELLS[2], SELLS[3] } }   -- which prices, said plainly (user 2026-12-06)
     list[#list + 1] = allRow
     local firstStep = true
     local used = {}
-    local shownTotal, shownSteps, shownBack = 0, 0, 0
+    local shownTotal, shownSteps, shownBack, shownHalf, shownAH = 0, 0, 0, 0, 0
     -- what earlier steps make: a later step needing it says so, so it isn't all bought up front (user 2026-12-05: Thick
     -- Leather made at 175, then 87 bought for the helmets; the later step counts your bags when you get there)
     local madeAt = {}
@@ -1554,19 +1642,26 @@ local function paintProfessions()
         end
         shownTotal, shownSteps = shownTotal + (total or 0), shownSteps + 1
         local back = PW.SellBack(sg, p.name, market)
+        local half = PW.SellBack(sg, p.name, market, 0.5)
+        local allAH = PW.SellBack(sg, p.name, market, 1)
         local kept = PW.CREATES and PW.CREATES[p.name] and PW.CREATES[p.name][sg.r.spell]
         shownBack = shownBack + (back or 0)
-        local ah = false
+        shownHalf = shownHalf + (half or back or 0)
+        shownAH = shownAH + (allAH or back or 0)
+        -- each Sell column: its money, coloured against what the step costs; a bolt kept for later says so
+        local function sellCol(v)
+          if v and v > 0 then return backColour(v, total) .. money(v) .. "|r" end
+          return kept and (GREY .. "kept|r") or (PW.NoVendorPrice(sg.r.product) and not v and (GREY .. "no vendor|r")) or (GREY .. "-|r")
+        end        local ah = false
         for _, it in ipairs(items) do if forList(it) then ah = true end end
         local what = ("%d-%d %s"):format(sg.from, sg.to, sg.r.name)
         local added = ah and PW.RouteStepAdded(p.name, what)
         if ah then steps[#steps + 1] = { items = items, what = what, added = added } end
-        list[#list + 1] = { icon = sg.r.product and itemIcon(sg.r.product), picked = true, divider = not firstStep or nil,
+        list[#list + 1] = { icon = sg.r.product and itemIcon(sg.r.product), picked = true, divider = not firstStep or nil, shop = true,
           -- what the step costs to buy and what you make back selling what it makes to a vendor, in their columns
           -- beside its button (user 2026-12-05)
           left = ("%d-%d   %s"):format(sg.from, sg.to, sg.r.name),
-          cols = { "x" .. sg.crafts, money(total), back and (backColour(back, total) .. money(back) .. "|r") or (kept and (GREY .. "kept|r"))
-            or (PW.NoVendorPrice(sg.r.product) and (GREY .. "no vendor|r")) or (GREY .. "-|r") },
+          cols = { "x" .. sg.crafts, money(total), sellCol(back), sellCol(half), sellCol(allAH) },
           button = ah and { text = added and "Added to AH List" or "Add to AH List", on = added,
             onClick = function() PW.ToggleRouteStep(items, p.name, what) end,
             tip = added and { "On your shopping list", "Click to take this step's materials back off." }
@@ -1577,9 +1672,9 @@ local function paintProfessions()
           -- shopping list, so it should only show what is needed to buy")
           local nm = nameOf(it.id)
           local toBuy = math.ceil(it.qty)
-          list[#list + 1] = { icon = itemIcon(it.id), indent = 14, left = nm,
-            cols = toBuy > 0 and { "x" .. toBuy, it.cost and money(it.cost) or (GREY .. "none listed|r"), "" }
-              or { GREY .. "-|r", GREEN .. "covered|r", "" },
+          list[#list + 1] = { icon = itemIcon(it.id), indent = 14, left = nm, shop = true,
+            cols = toBuy > 0 and { "x" .. toBuy, it.cost and money(it.cost) or (GREY .. "none listed|r"), "", "", "" }
+              or { GREY .. "-|r", GREEN .. "covered|r", "", "", "" },
             tip = (function()
               local t = { nm, { "Needed", tostring(toBuy + (it.have or 0)) }, { "You have", tostring(it.have or 0) },
                 { "How", it.how == "AH" and "Auction House"
@@ -1597,10 +1692,13 @@ local function paintProfessions()
     end
     -- the whole route's sums: in the headings' tooltip and Add all's (the Whole route line is gone)
     local spend = (hiddenN > 0 or nextOnly or afford) and shownTotal or route.total
-    local sums = { { "Costs", money(spend) }, { MB, money(shownBack) },
-      { "So it really costs", money(math.max(0, spend - shownBack)) } }
-    allRow.tip = { nextOnly and "Next step" or "Whole route", sums[1], sums[2], sums[3],
-      "Costs: the materials to buy. Sell price: what the route makes that isn't used again later, " .. mode.label .. ".", averages }
+    local function real(b) return money(math.max(0, spend - b)) end
+    local sums = { { "Costs", money(spend) },
+      { "Really costs: vendor", real(shownBack) }, { "vendor + AH", real(shownHalf) }, { "AH", real(shownAH) } }
+    allRow.tip = { nextOnly and "Next step" or "Whole route", sums[1], sums[2], sums[3], sums[4],
+      "Costs: the materials to buy. Sell price: what a vendor pays for what the route makes that isn't used again later. "
+        .. "Vendor + AH: half of each sold on the Auction House, the rest to a vendor. AH: every one on the Auction House "
+        .. "(the cheapest listing now, less its 5% cut, only with a few listed).", averages }
     if hiddenN > 0 and shownSteps == 0 then
       list[#list] = nil   -- no headings over nothing
       list[#list + 1] = { left = GREY .. "Nothing to buy yet|r", sub = GREY .. "until you can train " .. rk[1] .. " (level " .. rk[2] .. ")|r" }
@@ -1616,17 +1714,17 @@ local function paintProfessions()
         end,
         tip = all and { "On your shopping list", "Every step is on the list. Click to take them all back off." }
           or { "Add all to shopping list", "Every step below not on the list yet, its Auction House materials in the amounts still needed, "
-            .. "into the " .. p.name .. " folder. The list opens beside the Auction House.", sums[1], sums[2], sums[3] } }
+            .. "into the " .. p.name .. " folder. The list opens beside the Auction House.", sums[1], sums[2], sums[3], sums[4] } }
     end
     -- the route's total at the foot, with your gold beside it (user 2026-12-06: a 150g route she couldn't afford looked
     -- like any other): Costs in red when it's more than you have
     if shownSteps > 0 then
       local gold = call(GetMoney) or 0
-      list[#list + 1] = { colhead = true, divider = true,
+      local function tot(b) return b > 0 and (backColour(b, spend) .. money(b) .. "|r") or (GREY .. "-|r") end
+      list[#list + 1] = { colhead = true, divider = true, shop = true,
         left = nextOnly and "|cffffd100Total for this step|r" or "|cffffd100Total|r",   -- (your gold is at the top of the page)
-        cols = { "", (spend > gold and RED or "") .. money(spend) .. (spend > gold and "|r" or ""),
-          shownBack > 0 and (backColour(shownBack, spend) .. money(shownBack) .. "|r") or (GREY .. "-|r") },
-        tip = { nextOnly and "Next step" or "Whole route", sums[3], { "You have", money(gold) },
+        cols = { "", (spend > gold and RED or "") .. money(spend) .. (spend > gold and "|r" or ""), tot(shownBack), tot(shownHalf), tot(shownAH) },
+        tip = { nextOnly and "Next step" or "Whole route", sums[2], sums[3], sums[4], { "You have", money(gold) },
           spend > gold and (RED .. "Costs more than you have: buy step by step as you go, or level another way first.|r") or nil } }
     end
     if p.unlearned then
@@ -1634,13 +1732,16 @@ local function paintProfessions()
         -- from scratch: the materials, plus every rank's training and the recipes and patterns to learn on the way
         local learn = rankSum + PW.RouteLearnCost(route)
         local whole = spend + learn
-        list[#list + 1] = { colhead = true, left = "|cffffd100Training, recipes and patterns|r", cols = { "", money(learn), "" },
+        list[#list + 1] = { colhead = true, shop = true, left = "|cffffd100Training, recipes and patterns|r", cols = { "", money(learn), "", "", "" },
           tip = { "Learning it", { "Ranks", money(rankSum) }, { "Recipes and patterns", money(PW.RouteLearnCost(route)) },
             "Where a price isn't known yet, it isn't counted." } }
-        list[#list + 1] = { colhead = true, divider = true, left = "|cffffd100From scratch to 300|r",
-          cols = { "", money(whole), shownBack > 0 and (backColour(shownBack, whole) .. money(shownBack) .. "|r") or (GREY .. "-|r") },
-          tip = { p.name .. " from skill 1 to 300", { "Costs", money(whole) }, { MB, money(shownBack) },
-            { "So it really costs", money(math.max(0, whole - shownBack)) }, "Today's prices: they change, and so does the route." } }
+        local function wtot(b) return b > 0 and (backColour(b, whole) .. money(b) .. "|r") or (GREY .. "-|r") end
+        local function wreal(b) return money(math.max(0, whole - b)) end
+        list[#list + 1] = { colhead = true, divider = true, shop = true, left = "|cffffd100From scratch to 300|r",
+          cols = { "", money(whole), wtot(shownBack), wtot(shownHalf), wtot(shownAH) },
+          tip = { p.name .. " from skill 1 to 300", { "Costs", money(whole) },
+            { "Really costs: vendor", wreal(shownBack) }, { "vendor + AH", wreal(shownHalf) }, { "AH", wreal(shownAH) },
+            "Today's prices: they change, and so does the route." } }
       end
     end
   elseif p.unlearned then
@@ -1777,13 +1878,16 @@ local function paintProfessions()
         rows[#rows + 1] = { icon = itemIcon(u.r.product), indent = 22, tree = true, wide = true, dim = not ok or nil,
           left = ok and u.r.name or (GREY .. u.r.name .. "|r"),
           -- (how many it uses: in the tooltip; "uses 12" on its own didn't say of what, user 2026-12-07)
-          cols = { money(u.sell * (u.count or 1)), mats(u.other, u.have), GREEN .. "+|r" .. money(u.value) },
+          -- (the cooldown material it uses counts in Materials at what it would sell for, and Profit is what making
+          -- it brings over selling that: user 2026-12-08, a bag at +939g that was +324g over selling 12 Mooncloth)
+          cols = { money(u.sell * (u.count or 1)), u.raw and money(u.other + u.rawValue) or mats(u.other, u.have),
+            (u.extra > 0 and GREEN or RED) .. (u.extra > 0 and "+" or "") .. "|r" .. money(u.extra) },
           button = ul and ul.button or nil,
           tip = { u.r.name,
             (not u.skillOK) and (RED .. "Needs " .. u.prof .. " " .. u.r.learn .. ".|r") or nil,
             ul and { WARN .. ul.how .. "|r", ul.cost and money(ul.cost) or "" } or nil,
             ul and { "", ul.where } or nil,
-            ("Uses %d %s (yours: not in Materials)."):format(u.n, prodName),
+            ("Uses %d %s: in Materials at what they'd sell for, after the AH cut."):format(u.n, prodName),
             { "Selling the " .. u.n .. " instead", u.raw and money(u.rawValue) or "no price" },
             { "So making it brings", u.raw and (money(u.extra) .. " more") or "" },
             haveLine(u.have), NOTE } }

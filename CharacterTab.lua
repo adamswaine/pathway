@@ -636,7 +636,8 @@ local function buildPane()
       end
       if widest > 0 then r.list:SetWidth(math.ceil(widest) + 16) end
     end
-    r.list:SetPoint("RIGHT", r, "RIGHT", -38, 0)
+    -- in the bottom right corner, left of the gain word (user 2026-12-07: in the middle it cut the name short)
+    r.list:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", -48, 3)
     r.list:SetScript("OnClick", function()
       local u = r.u
       if not u then return end
@@ -669,8 +670,9 @@ local function buildPane()
     r.list:SetScript("OnLeave", function() GameTooltip:Hide() end)
     -- two lines: the name, then the price (user 2026-12-07: the front clean; the stats are in the game's tooltip, where
     -- to get it and what it needs in ours)
-    r.name = text(r, "GameFontHighlightSmall"); r.name:SetPoint("TOPLEFT", 46, -8); r.name:SetPoint("RIGHT", r.list, "LEFT", -6, 0)
-    r.price = text(r, "GameFontHighlightSmall"); r.price:SetPoint("TOPLEFT", 46, -25); r.price:SetPoint("RIGHT", r.list, "LEFT", -6, 0)
+    -- the name across the top up to the arrows; the price under it, left of the button
+    r.name = text(r, "GameFontHighlightSmall"); r.name:SetPoint("TOPLEFT", 46, -7); r.name:SetPoint("RIGHT", r.arrows, "LEFT", -6, 0)
+    r.price = text(r, "GameFontHighlightSmall"); r.price:SetPoint("BOTTOMLEFT", 46, 8); r.price:SetPoint("RIGHT", r.list, "LEFT", -6, 0)
     optRows[i] = r
   end
   -- how fresh the prices are, bottom right (hover: when and from which scan, and when to scan again)
@@ -1340,15 +1342,13 @@ function PW:PaintCharacterTab()
       if SetItemButtonTexture then pcall(SetItemButtonTexture, r.icon, u.d.icon or 134400) else r.icon.icon:SetTexture(u.d.icon or 134400) end
       if SetItemButtonQuality then pcall(SetItemButtonQuality, r.icon, u.d.q, u.d.link) end
       setFit(r.name, qualityHex(u.d.q) .. u.d.name .. "|r")
-      -- the row: the price only, red when it's over your budget; a quest or drop says so in grey. Where, the quest's
-      -- level and chain, and the level to wear it: in the tooltip (user 2026-12-07)
+      -- the row: the price only, red when it's over your budget. A quest, a drop or an unpriced vendor shows none: the
+      -- button already says which (user 2026-12-07: "Quest reward" repeated it). Where, the drop chance, the quest's
+      -- level and chain, and the level to wear it: in the tooltip
       local src = u.src
       local over = u.now and u.price > res.money
-      local p
-      if src and src.kind == "quest" then p = GREY .. "Quest reward|r"
-      elseif src and src.kind == "drop" then p = GREY .. (src.chance and (src.chance .. "% drop") or "Drop") .. "|r"
-      elseif src then p = src.price and ((over and RED or "") .. money(src.price) .. (over and "|r" or "")) or (GREY .. "Vendor|r")
-      else p = (over and RED or "") .. money(u.price) .. (over and "|r" or "") end
+      local cost = (not src and u.price) or (src and src.kind == "vendor" and src.price) or nil
+      local p = cost and ((over and RED or "") .. money(cost) .. (over and "|r" or "")) or ""
       if src and src.fdb then fdbShown = true end
       local needLvl = math.max(u.d.req or 0, (src and src.kind == "quest") and (src.req or 0) or 0)
       local W8 = "|cffe6e6e6"
@@ -1357,7 +1357,8 @@ function PW:PaintCharacterTab()
         local where = src.dungeon or src.zone or "?"
         local mark = src.classic and (" " .. PW.CLASSIC_ICON) or ""
         if src.kind == "vendor" then extra[#extra + 1] = { W8 .. "Sold by " .. (src.name or "a vendor") .. "|r", W8 .. where .. mark .. "|r" }
-        elseif src.kind == "drop" then extra[#extra + 1] = { W8 .. "Drops from " .. (src.name or "?") .. "|r", W8 .. where .. mark .. "|r" }
+        elseif src.kind == "drop" then
+          extra[#extra + 1] = { W8 .. "Drops from " .. (src.name or "?") .. (src.chance and (" (" .. src.chance .. "%)") or "") .. "|r", W8 .. where .. mark .. "|r" }
         else
           extra[#extra + 1] = { W8 .. "Quest: " .. (src.name or "?") .. "|r", W8 .. where .. mark .. "|r" }
           if (src.req or 0) > res.level then extra[#extra + 1] = RED .. "The quest needs level " .. src.req .. ".|r" end

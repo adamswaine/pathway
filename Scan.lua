@@ -117,6 +117,9 @@ local function readRow(i, out)
     local l = out.depth[itemID]
     if not l then l = {}; out.depth[itemID] = l end
     l[unit] = (l[unit] or 0) + (count or 1)
+  elseif PW.PRODUCT_IDS and PW.PRODUCT_IDS[itemID] and not out.counted[i] then   -- a craft's product: how many listed
+    out.counted[i] = true
+    out.listed[itemID] = (out.listed[itemID] or 0) + (count or 1)
   end
   local gear = out.gearCache[itemID]
   if gear == nil then gear = isGear(itemID) and true or false; out.gearCache[itemID] = gear end
@@ -175,7 +178,7 @@ local function finishScan(out)
     PW:Changed()
     return
   end
-  db.scans[PW.houseKey()] = { at = time(), prices = out.prices, gear = out.gear, depth = depth, rows = out.rows, missed = out.missed }
+  db.scans[PW.houseKey()] = { at = time(), prices = out.prices, gear = out.gear, depth = depth, listed = out.listed, rows = out.rows, missed = out.missed }
   job = nil
   local perf = out.perf or {}
   perf.finishMs = math.floor(clock() - t0 + .5)
@@ -370,7 +373,7 @@ PW:On("ITEM_DATA_LOAD_RESULT", function(id, ok) answer("load", id, ok) end)
 local listReadAt   -- when Pathway last started reading a full list (this session; the list is gone after a /reload)
 -- what a scan collects
 local function newOut()
-  return { prices = {}, gear = {}, depth = {}, counted = {}, gearCache = {}, waiting = {}, waitItems = {}, answered = {}, byEvent = {}, nAsked = 0, nAnswered = 0, nFailed = 0, rows = 0,
+  return { prices = {}, gear = {}, depth = {}, listed = {}, counted = {}, gearCache = {}, waiting = {}, waitItems = {}, answered = {}, byEvent = {}, nAsked = 0, nAnswered = 0, nFailed = 0, rows = 0,
     missed = 0, perf = {} }
 end
 

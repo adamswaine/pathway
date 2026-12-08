@@ -340,7 +340,7 @@ function PW.ItemDetails(key, link, patient)
           end
         end
       elseif not fromStats.armor and t:match("^(%d+) Armor$") then
-        stats.armor = tonumber(t:match("^(%d+)"))   -- for the stat changes when trying items on (not scored)
+        stats.armor = tonumber(t:match("^(%d+)"))   -- scored outside raids (PW.BuildFor), shown when trying items on
       elseif t:find("^Classes:") then
         classes = t:sub(9)
       else
