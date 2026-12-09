@@ -583,8 +583,10 @@ local function buildPane()
   settingsBtn:SetScript("OnClick", function() PW:Toggle(1) end)
   tip(settingsBtn, "Choose your builds", "Spec and what you'll use it for (questing, dungeons, AoE farming, raiding).")
   -- every slot at once, beside the Character window (user 2026-12-09, option B of 2026-12-07)
+  -- (user 2026-12-09: says "Expand"; "Collapse" while it's open). Only when UpgradeTable.lua is loaded: the GitHub
+  -- main branch leaves it out until it's finished (spec/DEV.md, test and main branches)
   if PW.UpgradeTable then
-    pane.allBtn = PW.W.button(pane, 80, 22, "All slots")
+    pane.allBtn = PW.W.button(pane, 80, 22, "Expand")
     pane.allBtn:SetPoint("RIGHT", settingsBtn, "LEFT", -4, 0)
     pane.allBtn:SetScript("OnClick", function() PW.UpgradeTable.Toggle() end)
     tip(pane.allBtn, "Every slot at once", "A table beside the Character window: each slot's best upgrade from the Auction House, vendors, quests and drops.")
@@ -1322,6 +1324,19 @@ function PW:PaintCharacterTab()
   if pane.listAll then pane.listAll:SetShown(tryCount > 0) end
   layoutBuildButtons(math.max(#sets, 1))   -- again, now the right-hand buttons are settled
   if PW.UpgradeTable then PW.UpgradeTable.Paint(res, set, message) end
+  local expanded = PW.UpgradeTable ~= nil and PathwayDB.tableOpen == true   -- (a build without the table ignores it)
+  if pane.allBtn then pane.allBtn:SetText(expanded and "Collapse" or "Expand") end
+  -- expanded: the table beside the window has every slot, so the panel's slot list steps aside (user 2026-12-09: the
+  -- space will hold something else later; for now it says so)
+  if expanded and not message then
+    empty.head:SetText("In expanded mode, more coming soon"); empty.body:SetText(""); empty.btn:Hide()
+    empty:Show()
+    title:SetText(""); now:SetText(""); note:SetText("")
+    for _, r in ipairs(optRows) do r:Hide() end
+    for _, b in ipairs(stripBtns) do b:Hide() end
+    for _, c in pairs(covers) do c.sel:Hide() end   -- no slot is "picked" here
+    return
+  end
   if message then
     title:SetText(""); now:SetText(""); note:SetText("")
     for _, r in ipairs(optRows) do r:Hide() end
