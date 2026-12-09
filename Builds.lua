@@ -235,36 +235,38 @@ end
 local LG = "Method.gg Forever levelling guide"
 local EST = "; the rest is Pathway's estimate"
 PW.LEVELLING = {
-  MAGE = { priority = "Spell Damage > Intellect > Stamina > Spirit (weapon and wand upgrades matter most)",
+  MAGE = { role = "Caster damage", priority = "Spell Damage > Intellect > Stamina > Spirit (weapon and wand upgrades matter most)",
     -- 2026-12-04: Int/Sta raised from 0.5/0.4 after a test showed the advisor trading 41 Int + 36 Sta for 74 spell
     -- damage, too costly in mana and health for levelling dungeons; users can set their own (Advanced: stat weights)
-    w = { sp = 1.0, int = 0.8, sta = 0.6, spi = 0.3 }, source = LG .. ", 29 Nov 2026: spell power is the best stat" .. EST },
-  WARLOCK = { priority = "Spell Damage > Stamina > Intellect > Spirit (get a wand early)",
-    w = { sp = 1.0, sta = 0.5, int = 0.4, spi = 0.3 }, source = LG .. ", 16 Nov 2026: prioritise +spell damage" .. EST },
-  PRIEST = { priority = "Spell Damage and Healing > Intellect > Spirit > Stamina (your wand matters most until 40)",
-    w = { sp = 1.0, heal = 0.5, int = 0.5, spi = 0.45, sta = 0.4 }, source = LG .. ", 14 Nov 2026: only says to upgrade your wand" .. EST, unverified = true },
-  DRUID = { priority = "Weapon damage > Intellect > Spirit > Agility = Strength > Stamina (Feral levelling)",
+    -- crit and mp5 added 2026-12-09 (Pathway's estimate, after comparing with Forever Leveling BiS: two trinkets with 7
+    -- Stamina tied though one also gave 3 mp5): crit at half a guide rank (5 per 1%), mp5 1 point
+    w = { sp = 1.0, int = 0.8, sta = 0.6, spi = 0.3, crit = 5, mp5 = 1.0 }, source = LG .. ", 29 Nov 2026: spell power is the best stat" .. EST },
+  WARLOCK = { role = "Caster damage", priority = "Spell Damage > Stamina > Intellect > Spirit (get a wand early)",
+    w = { sp = 1.0, sta = 0.5, int = 0.4, spi = 0.3, crit = 5, mp5 = 0.6 }, source = LG .. ", 16 Nov 2026: prioritise +spell damage" .. EST },
+  PRIEST = { role = "Caster damage", priority = "Spell Damage and Healing > Intellect > Spirit > Stamina (your wand matters most until 40)",
+    w = { sp = 1.0, heal = 0.5, int = 0.5, spi = 0.45, sta = 0.4, crit = 5, mp5 = 1.0 }, source = LG .. ", 14 Nov 2026: only says to upgrade your wand" .. EST, unverified = true },
+  DRUID = { role = "Melee damage", priority = "Weapon damage > Intellect > Spirit > Agility = Strength > Stamina (Feral levelling)",
     w = { mdps = 5, int = 0.8, spi = 0.7, agi = 0.5, str = 0.5, ap = 0.25, sta = 0.4 }, source = LG .. ", 29 Nov 2026: Feral wants Intellect, Spirit and weapon DPS" .. EST,
-    spec = { balance = { priority = "Spell Damage > Intellect > Spirit > Stamina", w = { sp = 1.0, int = 0.5, spi = 0.4, sta = 0.3 },
+    spec = { balance = { role = "Caster damage", priority = "Spell Damage > Intellect > Spirit > Stamina", w = { sp = 1.0, int = 0.5, spi = 0.4, sta = 0.3, crit = 5, mp5 = 1.0 },
       source = LG .. ", 29 Nov 2026: Balance wants spell damage" .. EST },
-      resto = { priority = "Healing > Intellect > Spirit > Stamina", w = { heal = 1.0, sp = 1.0, int = 0.6, spi = 0.5, sta = 0.3 },
+      resto = { role = "Healer", priority = "Healing > Intellect > Spirit > Stamina", w = { heal = 1.0, sp = 1.0, int = 0.6, spi = 0.5, sta = 0.3 },
       source = "No levelling advice for Restoration: Pathway's estimate", unverified = true } } },
-  PALADIN = { priority = "Weapon damage > Spell Power > Strength > Healing > Stamina",
+  PALADIN = { role = "Melee damage", priority = "Weapon damage > Spell Power > Strength > Healing > Stamina",
     w = { mdps = 7, sp = 0.8, str = 0.6, ap = 0.3, heal = 0.4, sta = 0.4, int = 0.3 }, source = LG .. ", 14 Nov 2026: a weapon with +Spell Power and high damage; +Healing for self-heals" .. EST },
-  HUNTER = { priority = "Ranged weapon damage > Agility > Stamina > Intellect (other slots are stat sticks)",
+  HUNTER = { role = "Ranged damage", priority = "Ranged weapon damage > Agility > Stamina > Intellect (other slots are stat sticks)",
     w = { rdps = 7, agi = 1.0, sta = 0.5, int = 0.3, str = 0.2, ap = 0.5, rap = 0.5 }, source = LG .. ", 28 Nov 2026: weapons first, Agility buffs DPS" .. EST },
-  ROGUE = { priority = "Weapon damage > Agility = Attack Power > Strength > Stamina",
+  ROGUE = { role = "Melee damage", priority = "Weapon damage > Agility = Attack Power > Strength > Stamina",
     w = { mdps = 7, agi = 1.0, ap = 0.5, str = 0.5, sta = 0.3 }, source = LG .. ", 14 Nov 2026: Agility or Attack Power, Strength weaker, weapon DPS" .. EST },
-  WARRIOR = { priority = "Weapon damage > Strength > Stamina > Agility",
+  WARRIOR = { role = "Melee damage", priority = "Weapon damage > Strength > Stamina > Agility",
     w = { mdps = 10, str = 1.0, ap = 0.5, sta = 0.5, agi = 0.4 }, source = LG .. ", 14 Nov 2026: weapons are 95-100% of levelling damage" .. EST },
-  SHAMAN = { priority = "Agility > Strength > Stamina > Intellect (slow weapons)",
+  SHAMAN = { role = "Melee damage", priority = "Agility > Strength > Stamina > Intellect (slow weapons)",
     w = { agi = 1.0, str = 0.8, ap = 0.4, sta = 0.65, int = 0.5, mdps = 5 }, source = LG .. ", 24 Nov 2026 (its own list)" },
 }
 -- AoE farming sets: only classes that really AoE farm in Forever get the activity (user 2026-12-06: a rogue was offered
 -- AoE farming, backed by nothing but levelling weights with Stamina doubled). Add a class here only from a Forever source.
 PW.AOE = {
   MAGE = { priority = "Stamina = Intellect > Spell Damage > Spirit (survive the pull, have the mana to finish it)",
-    w = { sta = 1.0, int = 1.0, sp = 0.35, spi = 0.1 },
+    w = { sta = 1.0, int = 1.0, sp = 0.35, spi = 0.1, mp5 = 1.0 },   -- mp5: more pulls between drinks (2026-12-09)
     source = "Pathway's estimate for mage AoE farming (no Forever guide covers it)", unverified = true },
 }
 PW.ACTIVITIES = {
@@ -304,6 +306,11 @@ end
 local function copy(w) local t = {} for k, v in pairs(w) do t[k] = v end return t end
 PW.ARMOR_PER_STA = 0.03
 
+-- roles that want the same gear: physical damage (melee, ranged or both), caster damage, healing, tanking
+local ROLE_GROUP = { ["Melee damage"] = "physical", ["Ranged damage"] = "physical", ["Melee and ranged damage"] = "physical",
+  ["Caster damage"] = "caster", ["Healer"] = "healer", ["Tank"] = "tank" }
+function PW.RoleGroup(role) return ROLE_GROUP[role or ""] or role end
+
 -- one build: a spec and an activity -> { key, title, priority, source, unverified, w }
 function PW.BuildFor(class, specKey, actKey)
   local spec = specOf(class, specKey)
@@ -312,6 +319,12 @@ function PW.BuildFor(class, specKey, actKey)
   if not spec or not act then return nil end
   local lv = PW.LEVELLING[class] or { priority = spec.priority, w = spec.w, source = spec.source }
   if lv.spec and lv.spec[specKey] then lv = lv.spec[specKey] end
+  -- a levelling list made for another role than the spec's (user 2026-12-09, the gear audit: a Restoration Shaman in
+  -- dungeons got Enhancement's Agility gear, a Holy Paladin Retribution's two-hander, Elemental no spell power at
+  -- all): the spec's own priority instead, its hit scaled for the activity like the rest
+  if lv.role and spec.role and PW.RoleGroup(lv.role) ~= PW.RoleGroup(spec.role) then
+    lv = { priority = spec.priority, w = spec.w, source = spec.source, unverified = spec.unverified, ownRole = true }
+  end
   local src, w
   if actKey == "raid" then
     src, w = spec, copy(spec.w)

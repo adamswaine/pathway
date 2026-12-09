@@ -7,6 +7,10 @@ local PW = NS.PW
 local call = PW.call
 
 local SOON = 5   -- also show items you can wear within this many levels
+-- a quest more than this many levels above you is for later, even if you can pick it up (2026-12-09: Bloodband Bracers,
+-- a level 47 quest, showed as "now" at level 37; Forever Leveling BiS hides quests over 3 levels above you)
+local QUEST_ABOVE = 3
+PW.QUEST_ABOVE = QUEST_ABOVE
 
 local GROUP = {
   INVTYPE_HEAD = "head", INVTYPE_NECK = "neck", INVTYPE_SHOULDER = "shoulder", INVTYPE_CLOAK = "back",
@@ -379,6 +383,31 @@ end
 
 local function isTwoHand(d) return d and d.group == "twohand" end
 
+-- an item with no stats of its own besides armour: a random-bonus item ("<Random enchantment>"), whose stats come
+-- with the bonus it rolls
+local function bare(d)
+  for k, v in pairs(d.stats or {}) do if k ~= "armor" and v ~= 0 then return false end end
+  return true
+end
+-- A random-bonus drop or quest reward (2026-12-09, user: Revelosh's Gloves were never offered: the plain item has no
+-- stats). No source lists which bonuses an item can roll, but your own Auction House scan shows the ones it does roll:
+-- each listing is the item with its bonus. Scored for a build as the average of the bonuses seen that suit it (within
+-- SUITS of the best one), so a drop that only rolls a good bonus now and then doesn't rank as if it always did.
+local SUITS = 0.75
+local function randomScore(c, w, g, scoreOf)
+  local list = {}
+  for _, v in ipairs(c.variants) do list[#list + 1] = { d = v, s = scoreOf(v.stats, w, g) } end
+  table.sort(list, function(a, b) return a.s > b.s end)
+  local best = list[1] and list[1].s or 0
+  if best <= 0 then return 0, nil end
+  local sum, names = 0, {}
+  for _, e in ipairs(list) do
+    if e.s >= best * SUITS then sum = sum + e.s; names[#names + 1] = e.d.name end
+  end
+  -- (names only: this is saved with the list)
+  return sum / #names, { suit = #names, seen = #list, names = names }
+end
+
 -- the Auction House listings this character could wear (slot, armour/weapon type), worked out once per price scan,
 -- class and level: { [group] = { key, ... } } (one list per slot: a small table per listing took 1.3 MB). Measured 2026-12-04: going through all 24,614 gear listings on every
 -- search took ~1.8 s over ~27 frames of ~67 ms each and made ~15 MB of garbage. Saved with the character, so a
@@ -409,7 +438,7 @@ local running, again = false, false
 -- opening the Upgrades tab used to re-score every Auction House item each time, which lagged)
 -- bumped when the advice itself changes, so a saved list from older code isn't reused (2026-12-04: after an update
 -- the old list was kept, as nothing it depends on had changed)
-local ADVICE_V = 12   -- 10: each set compared with the best gear you own for it; 11: and that gear per slot (bestOwned); 12: saved items keep their type
+local ADVICE_V = 14   -- 14: each row's best per source; 10: each set compared with the best gear you own for it; 11: and that gear per slot (bestOwned); 12: saved items keep their type; 13: random-bonus drops, quests far above you for later, caster crit and mp5
 local function inputsKey(class, level, builds, profs)
   local at, source = PW:PriceAge()
   local parts = { "v" .. ADVICE_V, tostring(class), tostring(level), tostring(at), tostring(source) }
@@ -462,6 +491,7 @@ function PW:Recompute(force)
       for _, st in ipairs(saved.sets or {}) do
         for _, row in ipairs(st.rows or {}) do
           for _, u in ipairs(row.ups or {}) do revive(u.d, u.key) end
+          for _, u in pairs(row.bySource or {}) do revive(u.d, u.key) end
           revive(row.worn)
         end
         for _, b in pairs(st.bestOwned or {}) do if type(b) == "table" then revive(b.d) end end
@@ -564,6 +594,15 @@ function PW:Recompute(force)
       table.insert(cands[row], c)
     end
     local want = PW.World.Sources()
+    -- each item's random-bonus versions seen in the scan: "9390" -> { "9390:12745", ... }
+    local bonusKeys = {}
+    if scan and scan.gear and (want.drop or want.quest) then
+      for key in pairs(scan.gear) do
+        step()
+        local id = key:match("^(%d+):")
+        if id then bonusKeys[id] = bonusKeys[id] or {}; table.insert(bonusKeys[id], key) end
+      end
+    end
     -- items the game hasn't loaded go to the batched loader, as vendor and quest items do (2026-12-04: asking for them
     -- again on each search made the 2nd and 3rd searches of a session take 1.2-1.3 s in ~170 ms frames)
     local listings = (want.ah and scan and scan.gear) and usableListings(scan, gear, class, level, step) or {}
@@ -624,7 +663,17 @@ function PW:Recompute(force)
                 end
               elseif d and d.req <= level + SOON and wearable(d) then
                 ws.wearable = ws.wearable + 1
-                addCand({ key = key, price = src.price or 0, d = d, group = group, src = src })
+                local c = { key = key, price = src.price or 0, d = d, group = group, src = src }
+                -- a random-bonus item: scored by the bonuses seen on the Auction House; none seen, not offered
+                if bare(d) and bonusKeys[key] then
+                  c.variants = {}
+                  for _, k in ipairs(bonusKeys[key]) do
+                    local v = PW.ItemDetails(k, nil, true)
+                    if v and not bare(v) then c.variants[#c.variants + 1] = v end
+                  end
+                  if #c.variants == 0 then c.variants = nil end
+                end
+                if c.variants or not bare(d) then addCand(c) end
               end
             end
           end
@@ -716,19 +765,23 @@ function PW:Recompute(force)
           for _, c in ipairs(cands[g] or {}) do
             step()
             -- weapons: a one-hander goes with your best off hand, a two-hander alone, against your best setup
-            local mineScore = score(c.d.stats, w, g == "weapons" and c.group or g)
+            local sg = g == "weapons" and c.group or g
+            local mineScore, rnd
+            if c.variants then mineScore, rnd = randomScore(c, w, sg, score) else mineScore = score(c.d.stats, w, sg) end
             if g == "weapons" and c.group ~= "twohand" then mineScore = mineScore + (oh and oh.score or 0) end
             local gain = mineScore - cur
             if gain > 0.5 then
               local prev = seen[c.d.name]
               if not prev or c.price < prev.price then
-                local u = { key = c.key, d = c.d, price = c.price, gain = math.floor(gain * 10 + 0.5) / 10,
+                local u = { key = c.key, d = c.d, price = c.price, gain = math.floor(gain * 10 + 0.5) / 10, random = rnd,
                   pct = math.floor(gain / whole * 1000 + 0.5) / 10, src = c.src,
                   -- the gain over the item it replaces alone, as other addons count it (user's friend 2026-12-07:
                   -- "why 6% and not 25%"): shown beside our share of the whole gear
                   over = cur > 0.5 and math.floor(gain / cur * 100 + 0.5) or nil,
                   -- a quest you can't pick up yet is for later too, like gear you can't wear yet (user 2026-12-06)
-                  now = c.d.req <= level and not (c.src and c.src.kind == "quest" and (c.src.req or 0) > level) }
+                  -- and so is one well above your level (QUEST_ABOVE)
+                  now = c.d.req <= level and not (c.src and c.src.kind == "quest"
+                    and ((c.src.req or 0) > level or (c.src.level or 0) > level + QUEST_ABOVE)) }
                 if prev then for i, x in ipairs(ups) do if x == prev then ups[i] = u end end else ups[#ups + 1] = u end
                 seen[c.d.name] = u
               end
@@ -753,7 +806,15 @@ function PW:Recompute(force)
             end
           end
           if later then keep[#keep + 1] = later end
-          rows[#rows + 1] = { group = g, worn = curItem, where = curWhere, slot = curSlot, score = cur, ups = keep }
+          -- the best from each source, for the all-slots table (user 2026-12-09: one column per source): the best you
+          -- can use now, else the best for later
+          local bySource = {}
+          for _, u in ipairs(ups) do
+            local k = u.src and u.src.kind or "ah"
+            local b = bySource[k]
+            if not b or (u.now and not b.now) then bySource[k] = u end
+          end
+          rows[#rows + 1] = { group = g, worn = curItem, where = curWhere, slot = curSlot, score = cur, ups = keep, bySource = bySource }
         end
       end
       res.sets[#res.sets + 1] = { key = set.key, title = set.title, rows = rows, build = set.build, total = total, w = w,

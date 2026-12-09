@@ -463,8 +463,12 @@ function W.Describe(src, marked)
   else
     title = "Quest reward: " .. (src.name or "a quest")
     if src.level then
-      local low = (src.req or 0) > (call(UnitLevel, "player") or 0)   -- a level you don't have yet: red (user, 2026-12-04)
-      lines[#lines + 1] = "Quest level " .. src.level .. ((src.req or 0) > 0 and ("  (" .. (low and "|cffff4040" or "") .. "from level " .. src.req .. (low and "|r" or "") .. ")") or "")
+      local me = call(UnitLevel, "player") or 0
+      local low = (src.req or 0) > me   -- a level you don't have yet: red (user, 2026-12-04)
+      local hard = src.level > me + (PW.QUEST_ABOVE or 3)   -- well above you: red too, and why it's for later (2026-12-09)
+      lines[#lines + 1] = (hard and "|cffff4040" or "") .. "Quest level " .. src.level .. (hard and "|r" or "")
+        .. ((src.req or 0) > 0 and ("  (" .. (low and "|cffff4040" or "") .. "from level " .. src.req .. (low and "|r" or "") .. ")") or "")
+      if hard and not low then lines[#lines + 1] = "|cffff4040Hard at your level: for later.|r" end
     end
     if src.inLog then lines[#lines + 1] = "|cff20ff20It's in your quest log.|r" end
     if src.giver then

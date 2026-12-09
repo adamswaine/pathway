@@ -95,6 +95,9 @@ PW.itemName = itemName
 -- "item 1234": a stand-in, never worth keeping (2026-12-05: the shopping list kept it for good)
 function PW.IsStandInName(n) return type(n) == "string" and n:find("^item %d+$") ~= nil end
 
+-- skill-up chances under this are avoided while another recipe does better (see the route builder)
+local MIN_CHANCE = 0.25
+
 local function chance(colors, s)
   local _, yellow, _, grey = colors[1], colors[2], colors[3], colors[4]
   if s >= grey then return 0 end
@@ -797,7 +800,7 @@ local function plan(recipes, market, prof, rank, target, need, follow, craftsBy,
         elseif lo > s and lo < nextChange then nextChange = lo end
       end
     end
-    local best, cands = nil, {}
+    local best, bestOk, cands = nil, nil, {}
     for _, r in ipairs(active) do
       do
         local ch = chance(r.colors, s)
@@ -814,9 +817,16 @@ local function plan(recipes, market, prof, rank, target, need, follow, craftsBy,
             e.per, e.ch, e.cost = c / ch + (lc > 0 and lc / math.max(1, pts) or 0), ch, c
             cands[r.spell] = e
             if not best or e.per < best.per then best = e end
+            if ch >= MIN_CHANCE and (not bestOk or e.per < bestOk.per) then bestOk = e end
           end
         end
       end
+    end
+    -- a recipe deep in its green (under 1 in 4 a craft) only when nothing better is there (user 2026-12-09: Simple
+    -- Poultice planned for First Aid 150-160, ~205 crafts for 10 points, because its materials are cheap)
+    if bestOk then
+      best = bestOk
+      for k, e in pairs(cands) do if e.ch < MIN_CHANCE then cands[k] = nil end end
     end
     if best then
       local pick = best

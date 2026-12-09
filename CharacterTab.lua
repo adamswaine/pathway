@@ -218,6 +218,49 @@ local function itemButton(parent, size)
   return b
 end
 
+-- one upgrade's row parts, for the panel and the all-slots table (UpgradeTable.lua): its price text, the level it's
+-- for, whether you can have it now (and afford it), its tier, and its tooltip lines (where from, what it needs, how big)
+function PW.UpgradeInfo(u, res, set, row)
+  local src = u.src
+  local over = u.now and u.price > res.money
+  local cost = (not src and u.price) or (src and src.kind == "vendor" and src.price) or nil
+  local p = cost and ((over and RED or "") .. money(cost) .. (over and "|r" or "")) or ""
+  -- (a quest well above you: the level it's for, QUEST_ABOVE below its own)
+  local needLvl = math.max(u.d.req or 0, (src and src.kind == "quest") and math.max(src.req or 0, (src.level or 0) - (PW.QUEST_ABOVE or 3)) or 0)
+  local W8 = "|cffe6e6e6"
+  local extra = {}
+  if src then
+    local where = src.dungeon or src.zone or "?"
+    local mark = src.classic and (" " .. PW.CLASSIC_ICON) or ""
+    if src.kind == "vendor" then extra[#extra + 1] = { W8 .. "Sold by " .. (src.name or "a vendor") .. "|r", W8 .. where .. mark .. "|r" }
+    elseif src.kind == "drop" then
+      extra[#extra + 1] = { W8 .. "Drops from " .. (src.name or "?") .. (src.chance and (" (" .. src.chance .. "%)") or "") .. "|r", W8 .. where .. mark .. "|r" }
+    else
+      extra[#extra + 1] = { W8 .. "Quest: " .. (src.name or "?") .. "|r", W8 .. where .. mark .. "|r" }
+      if (src.req or 0) > res.level then extra[#extra + 1] = RED .. "The quest needs level " .. src.req .. ".|r" end
+      if src.before and #src.before > 0 then extra[#extra + 1] = WARN .. "Do first: " .. table.concat(src.before, ", ") .. "|r" end
+    end
+  end
+  if u.random then
+    -- a random-bonus drop (2026-12-09): what it was scored on, from the Auction House scan
+    local r = u.random
+    local ex = {}
+    for k = 1, math.min(3, #r.names) do ex[#ex + 1] = (r.names[k]:match(" (of .+)$") or r.names[k]) end
+    extra[#extra + 1] = WARN .. "Random bonus: " .. r.suit .. " of the " .. r.seen .. " seen on the Auction House suit you|r"
+    extra[#extra + 1] = WARN .. "(" .. table.concat(ex, ", ") .. (#r.names > 3 and ", ..." or "") .. "); scored as their average.|r"
+  end
+  if src and src.kind == "quest" and (src.level or 0) > res.level + (PW.QUEST_ABOVE or 3) and (src.req or 0) <= res.level then
+    extra[#extra + 1] = RED .. "A level " .. src.level .. " quest: hard at your level, for later.|r"
+  end
+  if not u.now and (u.d.req or 0) > res.level then extra[#extra + 1] = RED .. "You can wear it at level " .. u.d.req .. ".|r" end
+  if over then extra[#extra + 1] = RED .. "More than your budget (" .. money(res.money) .. ").|r" end
+  local ok = u.now and u.price <= res.money
+  return { price = p, needLvl = needLvl, ok = ok, tier = PW.W.tier(u), lines = PW.W.tierLines(u, set, row.worn, row.where, ok, extra) }
+end
+
+-- shared with the all-slots table (UpgradeTable.lua)
+PW.CT = { itemButton = itemButton, ROW_BTN = ROW_BTN }
+
 ---------------------------------------------------------------------------
 -- trying items on: the model wears them, the slot shows them, and the stats pane shows what they change
 ---------------------------------------------------------------------------
@@ -539,8 +582,15 @@ local function buildPane()
   settingsBtn:SetPoint("TOPRIGHT", -12, -30)
   settingsBtn:SetScript("OnClick", function() PW:Toggle(1) end)
   tip(settingsBtn, "Choose your builds", "Spec and what you'll use it for (questing, dungeons, AoE farming, raiding).")
+  -- every slot at once, beside the Character window (user 2026-12-09, option B of 2026-12-07)
+  if PW.UpgradeTable then
+    pane.allBtn = PW.W.button(pane, 80, 22, "All slots")
+    pane.allBtn:SetPoint("RIGHT", settingsBtn, "LEFT", -4, 0)
+    pane.allBtn:SetScript("OnClick", function() PW.UpgradeTable.Toggle() end)
+    tip(pane.allBtn, "Every slot at once", "A table beside the Character window: each slot's best upgrade from the Auction House, vendors, quests and drops.")
+  end
   resetBtn = PW.W.button(pane, 100, 22, "Take off all")
-  resetBtn:SetPoint("RIGHT", settingsBtn, "LEFT", -4, 0)
+  resetBtn:SetPoint("RIGHT", pane.allBtn or settingsBtn, "LEFT", -4, 0)
   -- everything being tried on, onto the shopping list
   pane.listAll = PW.W.button(pane, 110, 22, "List tried-on")
   pane.listAll:SetPoint("RIGHT", resetBtn, "LEFT", -4, 0)
@@ -732,7 +782,7 @@ local function layoutBuildButtons(n)
   local w = (pane.GetWidth and pane:GetWidth() or 640)
   if w < 300 then w = 640 end
   local right = 0
-  for _, b in ipairs({ settingsBtn, resetBtn, pane.listAll }) do
+  for _, b in ipairs({ settingsBtn, pane.allBtn, resetBtn, pane.listAll }) do
     if b and b:IsShown() then right = right + (b:GetWidth() or 0) + 4 end
   end
   local each = math.min(180, math.floor((w - 24 - right - 8 - (n - 1) * 4) / math.max(n, 1)))
@@ -1271,6 +1321,7 @@ function PW:PaintCharacterTab()
   if resetBtn then resetBtn:SetShown(tryCount > 0) end
   if pane.listAll then pane.listAll:SetShown(tryCount > 0) end
   layoutBuildButtons(math.max(#sets, 1))   -- again, now the right-hand buttons are settled
+  if PW.UpgradeTable then PW.UpgradeTable.Paint(res, set, message) end
   if message then
     title:SetText(""); now:SetText(""); note:SetText("")
     for _, r in ipairs(optRows) do r:Hide() end
@@ -1345,34 +1396,13 @@ function PW:PaintCharacterTab()
       -- the row: the price only, red when it's over your budget. A quest, a drop or an unpriced vendor shows none: the
       -- button already says which (user 2026-12-07: "Quest reward" repeated it). Where, the drop chance, the quest's
       -- level and chain, and the level to wear it: in the tooltip
-      local src = u.src
-      local over = u.now and u.price > res.money
-      local cost = (not src and u.price) or (src and src.kind == "vendor" and src.price) or nil
-      local p = cost and ((over and RED or "") .. money(cost) .. (over and "|r" or "")) or ""
-      if src and src.fdb then fdbShown = true end
-      local needLvl = math.max(u.d.req or 0, (src and src.kind == "quest") and (src.req or 0) or 0)
-      local W8 = "|cffe6e6e6"
-      local extra = {}
-      if src then
-        local where = src.dungeon or src.zone or "?"
-        local mark = src.classic and (" " .. PW.CLASSIC_ICON) or ""
-        if src.kind == "vendor" then extra[#extra + 1] = { W8 .. "Sold by " .. (src.name or "a vendor") .. "|r", W8 .. where .. mark .. "|r" }
-        elseif src.kind == "drop" then
-          extra[#extra + 1] = { W8 .. "Drops from " .. (src.name or "?") .. (src.chance and (" (" .. src.chance .. "%)") or "") .. "|r", W8 .. where .. mark .. "|r" }
-        else
-          extra[#extra + 1] = { W8 .. "Quest: " .. (src.name or "?") .. "|r", W8 .. where .. mark .. "|r" }
-          if (src.req or 0) > res.level then extra[#extra + 1] = RED .. "The quest needs level " .. src.req .. ".|r" end
-          if src.before and #src.before > 0 then extra[#extra + 1] = WARN .. "Do first: " .. table.concat(src.before, ", ") .. "|r" end
-        end
-      end
-      if not u.now and (u.d.req or 0) > res.level then extra[#extra + 1] = RED .. "You can wear it at level " .. u.d.req .. ".|r" end
-      if over then extra[#extra + 1] = RED .. "More than your budget (" .. money(res.money) .. ").|r" end
-      setFit(r.price, p)
-      local t = PW.W.tier(u)
-      local ok = u.now and u.price <= res.money
+      local info = PW.UpgradeInfo(u, res, set, row)
+      if u.src and u.src.fdb then fdbShown = true end
+      local needLvl, ok, t = info.needLvl, info.ok, info.tier
+      setFit(r.price, info.price)
       PW.W.setArrows(r.arrows, t.n, ok)
       r.gain:SetText((ok and GREEN or WARN) .. t.short .. "|r")
-      r.icon.tierLines = PW.W.tierLines(u, set, row.worn, row.where, ok, extra)
+      r.icon.tierLines = info.lines
       local owned = row.worn and row.where and row.where ~= "worn" and row.worn.link
       r.icon.cmpLink = owned or nil
       r.icon.cmpWhere = owned and row.where or nil

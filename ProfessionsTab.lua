@@ -1018,12 +1018,17 @@ local function rankRow(p, cap)
     end
     local src = { kind = "quest", quest = row[2], name = row[3], giver = row[4], map = row[5], x = row[6], y = row[7],
       zone = row[8], level = row[9], req = row[10], fdb = true }
+    -- the quest needs your skill at the cap to start (user 2026-12-09: Nat Pagle wants Fishing 225; neither Wowhead
+    -- Forever nor ForeverDB lists a skill). Cooking's and First Aid's are taken to be the same: late, never early
+    local skillOK = p.rank >= cap
+    local skillTip = { "Needs " .. p.name, skillOK and tostring(cap) or (RED .. cap .. "  (you're " .. p.rank .. ")|r") }
+    ready = ready and skillOK
     return { icon = p.icon, dim = not ready or nil,
       left = (ready and WARN or GREY) .. "Learn " .. r[1] .. "|r",
       right = "",
       button = waypointButton("rankquest:" .. p.name, src, row[3], p.icon, nil, { row[3], row[4] .. ", " .. row[8], "the quest giver" }, "Add Quest Waypoint"),
       tip = { "Learn " .. r[1], "The quest " .. row[3] .. " (level " .. row[9] .. ", from level " .. row[10] .. ") teaches it.",
-        "From " .. row[4] .. ", " .. row[8] .. ".", levelTip, capLine, GREY .. FDB_CREDIT .. "|r" } }
+        "From " .. row[4] .. ", " .. row[8] .. ".", levelTip, skillTip, capLine, GREY .. FDB_CREDIT .. "|r" } }
   end
   local how = RANK_HOW[p.name] and RANK_HOW[p.name][cap]
   if how then
@@ -1060,13 +1065,13 @@ end
 
 -- at your rank's cap: how to get the next rank
 -- (from 25 below the cap for a rank a trainer teaches: Wowhead Forever, Artisan Leatherworking "Requires
--- Leatherworking (200)", Expert 125, Journeyman 50; user 2026-12-06: a player at 217 never saw where to get Artisan. A book
--- or quest rank, Cooking, First Aid, Fishing: at the cap, their skill needed not confirmed)
+-- Leatherworking (200)", Expert 125, Journeyman 50; user 2026-12-06: a player at 217 never saw where to get Artisan.
+-- Book and quest ranks too (user 2026-12-09: Fishing 223 and no Artisan shown): Wowhead Forever's Expert Fishing,
+-- Cooking and First Aid books "Requires <profession> (125)"; a quest rank shows early too, greyed until your skill is
+-- at the cap, which the quest needs to start)
 local function nextRankRow(p)
   if not RANKS[p.max] or p.max == 1 then return nil end
-  local byOther = (PW.RANK_OTHER and PW.RANK_OTHER[p.name] and PW.RANK_OTHER[p.name][p.max])
-    or (RANK_HOW[p.name] and RANK_HOW[p.name][p.max])
-  if p.rank < p.max - (byOther and 0 or 25) then return nil end
+  if p.rank < p.max - 25 then return nil end
   return rankRow(p, p.max)
 end
 
