@@ -105,8 +105,18 @@ function S.AfterScan(gear)
   end
 end
 
+-- what a saved item's button acts on (user 2026-12-10: an AH, vendor or quest button by each saved item): the upgrade
+-- while it still is one (its waypoint, or the AH list); an AH item that sold, so it's on your list when it's back; none
+-- once you have better
+function S.Target(e, st)
+  if st.state == "upgrade" then return st.u end
+  if st.state == "gone" then
+    return { key = e.key, d = { name = e.name, q = e.q, link = PW.linkOf and PW.linkOf(e.key) or nil }, price = e.price }
+  end
+end
+
 ---------------------------------------------------------------------------
--- the star and the list (shared by the panel and the expanded view)
+-- the star, the remove button and the list (shared by the panel and the expanded view)
 ---------------------------------------------------------------------------
 -- a star on an item's icon: a bright gold edge, hollow until saved, then filled darker gold; hover lightens the edge. get() gives the upgrade, the
 -- slot and the build's set; hovers: the frames whose hover shows it
@@ -126,7 +136,7 @@ function S.Star(parent, anchor, point, x, y, get, hovers)
   function b.Refresh(hover)
     local u = get()
     local saved = u and S.Has(u.key)
-    b:SetShown(u ~= nil)
+    b:SetShown(u ~= nil and not b.off)   -- (off: the Saved view, where the remove button stands in for it)
     -- (kept above the icon: the game can raise an item button after it's made)
     if b.SetFrameLevel and anchor.GetFrameLevel then b:SetFrameLevel((anchor:GetFrameLevel() or 1) + 3) end
     -- full strength always (user 2026-12-09: faint until hovered was hard to see at a glance); hover lightens the edge
@@ -162,6 +172,35 @@ function S.Star(parent, anchor, point, x, y, get, hovers)
   return b
 end
 
+-- a "-" to take a saved item off the list (user 2026-12-10: no quick way to; as the Preview list's), key() gives it
+function S.Minus(parent, key)
+  local b = CreateFrame("Button", nil, parent)
+  b:SetSize(14, 14)
+  b:SetNormalTexture("Interface\\Buttons\\UI-MinusButton-Up")
+  b:SetPushedTexture("Interface\\Buttons\\UI-MinusButton-Down")
+  b:SetHighlightTexture("Interface\\Buttons\\UI-PlusButton-Hilight", "ADD")
+  b:SetScript("OnClick", function()
+    local k = key()
+    if not k then return end
+    S.Forget(k)
+    GameTooltip:Hide()
+    PW:PaintCharacterTab()
+  end)
+  b:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText("Remove from Saved"); GameTooltip:Show()
+  end)
+  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  return b
+end
+
+-- the slot a saved upgrade tries on in, and whether it's on now
+local function triedSlot(e, st)
+  if not (st and st.state == "upgrade" and st.row) then return nil end
+  local slot = st.row.slot or e.slot
+  local p = slot and PW.preview[slot]
+  return slot, (p and p.key == e.key) and true or false
+end
+
 -- a saved item's tooltip: the item, how it stands now, when and for what it was saved
 local function lineTip(self)
   local e, st = self.e, self.st
@@ -176,8 +215,9 @@ local function lineTip(self)
   GameTooltip:AddLine(("Saved %s for %s: %s, %s%s."):format(ago == 0 and "today" or (ago .. (ago == 1 and " day" or " days") .. " ago"),
     e.set or "this build", W.pctText({ pct = e.pct }, true), e.where or "?", e.price and e.price > 0 and (" at " .. W.money(e.price)) or ""),
     .7, .7, .7, true)
-  GameTooltip:AddLine((st and st.state == "upgrade") and "Click to try it on. Right-click to take it off the list."
-    or "Right-click to take it off the list.", .7, .7, .7, true)
+  local slot, on = triedSlot(e, st)
+  GameTooltip:AddLine(slot and (on and "Trying this on. Click to take it off." or "Click to try it on.")
+    or "It can't be tried on: it isn't an upgrade now.", .7, .7, .7, true)
   GameTooltip:Show()
 end
 
@@ -205,18 +245,32 @@ function S.ListFrame(parent)
     l:SetHeight(LINE_H)
     l.bg = l:CreateTexture(nil, "BACKGROUND"); l.bg:SetAllPoints(); l.bg:SetColorTexture(1, 1, 1, (i % 2 == 0) and 0.03 or 0.06)
     l.hl = l:CreateTexture(nil, "HIGHLIGHT"); l.hl:SetAllPoints(); l.hl:SetColorTexture(1, 1, 1, 0.08)
-    l.icon = l:CreateTexture(nil, "ARTWORK"); l.icon:SetSize(LINE_H - 4, LINE_H - 4); l.icon:SetPoint("LEFT", 3, 0)
-    l.num = l:CreateFontString(nil, "OVERLAY", "GameFontHighlight"); l.num:SetPoint("RIGHT", -8, 0); l.num:SetJustifyH("RIGHT")
-    l.name = l:CreateFontString(nil, "OVERLAY", "GameFontHighlight"); l.name:SetPoint("TOPLEFT", LINE_H + 4, -3)
+    -- trying it on: a green wash, as the panel's rows
+    l.tried = l:CreateTexture(nil, "BORDER"); l.tried:SetAllPoints(); l.tried:SetColorTexture(0.2, 1, 0.2, 0.15); l.tried:Hide()
+    -- "-" first, then the icon (as the Preview list)
+    l.minus = S.Minus(l, function() return l.e and l.e.key end); l.minus:SetPoint("LEFT", 3, 0)
+    l.icon = l:CreateTexture(nil, "ARTWORK"); l.icon:SetSize(LINE_H - 4, LINE_H - 4); l.icon:SetPoint("LEFT", 20, 0)
+    l.num = l:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); l.num:SetPoint("TOPRIGHT", -8, -4); l.num:SetJustifyH("RIGHT")
+    -- its one button, as the panel's rows: Add to AH list, or a vendor, quest or drop waypoint
+    l.act = PW.CT.actButton(l, 16); l.act:SetPoint("BOTTOMRIGHT", -6, 1)
+    l.act:SetScript("OnClick", function() PW.CT.actDo(l.u); PW:PaintCharacterTab() end)
+    l.act:SetScript("OnEnter", function(self) PW.CT.actTip(self, l.u) end)
+    l.act:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    local left = LINE_H + 21
+    l.name = l:CreateFontString(nil, "OVERLAY", "GameFontHighlight"); l.name:SetPoint("TOPLEFT", left, -3)
     l.name:SetPoint("RIGHT", l.num, "LEFT", -8, 0); l.name:SetJustifyH("LEFT")
-    l.sub = l:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"); l.sub:SetPoint("BOTTOMLEFT", LINE_H + 4, 4)
-    l.sub:SetPoint("RIGHT", l.num, "LEFT", -8, 0); l.sub:SetJustifyH("LEFT")
+    l.sub = l:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"); l.sub:SetPoint("BOTTOMLEFT", left, 4)
+    l.sub:SetPoint("RIGHT", l.act, "LEFT", -6, 0); l.sub:SetJustifyH("LEFT")
     if l.RegisterForClicks then l:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
     l:SetScript("OnClick", function(self, button)
       local e, st = self.e, self.st
       if not e then return end
       if button == "RightButton" then S.Forget(e.key); GameTooltip:Hide(); PW:PaintCharacterTab() return end
-      if st and st.state == "upgrade" and st.row then PW:TryOn(st.row.slot or e.slot, st.u) end
+      -- tries it on; again takes it off (as the panel's rows)
+      local slot, on = triedSlot(e, st)
+      if not slot then return end
+      PW:TryOn(slot, not on and st.u or nil)
+      if GameTooltip:IsOwned(self) then lineTip(self) end
     end)
     l:SetScript("OnEnter", lineTip)
     l:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -233,6 +287,10 @@ function S.ListFrame(parent)
       local l = line(i)
       local st = S.Status(e)
       l.e, l.st = e, st
+      l.u = S.Target(e, st)
+      PW.CT.actPaint(l.act, l.u)
+      local _, on = triedSlot(e, st)
+      l.tried:SetShown(on == true)
       local _, _, _, _, icon = PW.call(C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant, tonumber(tostring(e.key):match("^%d+")))
       l.icon:SetTexture(icon or 134400)
       if l.icon.SetDesaturated then l.icon:SetDesaturated(st.state == "worse") end

@@ -42,9 +42,11 @@ function P.Mark(u)
   if not (s and s.map and s.x) then return false end
   local p = { map = s.map, x = s.x, y = s.y, kind = s.kind, item = u.d and u.d.name, icon = u.d and u.d.icon,
     id = u.id or tonumber(tostring(u.key):match("^(%d+)")), who = s.kind == "quest" and s.giver or s.name, quest = s.kind == "quest" and s.name or nil,
-    zone = s.zone, dungeon = s.dungeon, fdb = s.fdb or nil }
+    zone = s.zone, dungeon = s.dungeon, fdb = s.fdb or nil,
+    -- a trainer: what it's for, so the pin goes once that's done (prof and cap: a rank; spell: a recipe)
+    prof = u.prof, cap = u.cap, spell = u.spell }
   pins()[tostring(u.key)] = p
-  local what = (p.kind == "vendor" and "Vendor") or (p.kind == "drop" and (p.dungeon and (p.dungeon .. " entrance (" .. (p.who or "?") .. ")") or "Where it drops")) or "Quest giver"
+  local what = (p.kind == "trainer" and "Trainer") or (p.kind == "vendor" and "Vendor") or (p.kind == "drop" and (p.dungeon and (p.dungeon .. " entrance (" .. (p.who or "?") .. ")") or "Where it drops")) or "Quest giver"
   PW:Print(("%s marked on your map with a green diamond: %s%s. Click the diamond for an arrow on screen."):format(what,
     p.dungeon and "" or (p.who or "?"), p.zone and ((p.dungeon and "" or ", ") .. p.zone) or ""))
   P.Draw()
@@ -67,13 +69,40 @@ local function owned(p)
   end
   return false
 end
+-- a trainer's pin goes once you've done what it was for (a friend, 2026-12-10: a Mining trainer's diamond came back at
+-- every log in; once he'd learned Mining its row and button were gone, so nothing took it off): the profession learned
+-- or its rank trained (your cap past the one it was marked at), or the recipe learned. Older pins say only in their key:
+-- "trainer:<profession>[:<cap>]", "recipetrainer:<spell>".
+local function maxSkill(name)
+  for _, pr in ipairs(PW.MyProfessions and PW:MyProfessions() or {}) do if pr.name == name then return pr.max or 0 end end
+end
+local function trained(key, p)
+  local prof, cap = p.prof, p.cap
+  if not prof then
+    local n, c = tostring(key):match("^trainer:([^:]+):?(%d*)$")
+    prof, cap = n, tonumber(c)
+  end
+  if prof and cap then
+    local max = maxSkill(prof)
+    return max ~= nil and max > cap
+  end
+  local spell = p.spell or tonumber(tostring(key):match("^recipetrainer:(%d+)$"))
+  if spell then return call(IsPlayerSpell, spell) and true or false end
+  return false
+end
 local function tidy()
   local gone = false
-  for key, p in pairs(pins()) do if owned(p) then pins()[key] = nil; gone = true end end
+  for key, p in pairs(pins()) do
+    if owned(p) or (p.kind == "trainer" and trained(key, p)) then pins()[key] = nil; gone = true end
+  end
   if gone then P.Draw(); PW:Changed() end
 end
+P.Tidy = tidy
 PW:On("BAG_UPDATE_DELAYED", tidy)
 PW:On("PLAYER_EQUIPMENT_CHANGED", tidy)
+PW:On("SKILL_LINES_CHANGED", tidy)
+PW:On("LEARNED_SPELL_IN_TAB", tidy)
+PW:On("PLAYER_ENTERING_WORLD", tidy)
 
 ---------------------------------------------------------------------------
 -- the pins on the world map
@@ -166,8 +195,9 @@ local function pinFrame(i, parent)
     local p = self.key and pins()[self.key]
     if not p then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:SetText("Pathway: " .. (p.item or "upgrade"))
-    if p.kind == "vendor" then GameTooltip:AddLine("Sold by " .. (p.who or "a vendor"), 1, 1, 1, true)
+    GameTooltip:SetText("Pathway: " .. (p.item or "waypoint"))
+    if p.kind == "trainer" then GameTooltip:AddLine("Trainer: " .. (p.who or "a trainer") .. (p.zone and (", " .. p.zone) or ""), 1, 1, 1, true)
+    elseif p.kind == "vendor" then GameTooltip:AddLine("Sold by " .. (p.who or "a vendor"), 1, 1, 1, true)
     elseif p.kind == "drop" then GameTooltip:AddLine("Dropped by " .. (p.who or "a creature") .. (p.dungeon and (" in " .. p.dungeon .. " (entrance)") or ""), 1, 1, 1, true)
     else GameTooltip:AddLine("Reward from " .. (p.quest or "a quest") .. (p.who and (", given by " .. p.who) or ""), 1, 1, 1, true) end
     if p.fdb then GameTooltip:AddLine("Data from ForeverDB.net (https://foreverdb.net)", .6, .6, .6, true) end   -- its terms
@@ -217,5 +247,22 @@ local function hook()
 end
 PW:On("PLAYER_LOGIN", hook)
 PW:On("ADDON_LOADED", function(name) if name == "Blizzard_WorldMap" then hook() end end)
--- the game's waypoint set or cleared (by us or by the player): our diamond hides under it or comes back
-PW:On("USER_WAYPOINT_UPDATED", function() P.Draw() end)
+-- the game's waypoint set or cleared (by us or by the player): our diamond hides under it. Cleared while it sat on one
+-- of our pins: that pin goes too (a friend, 2026-12-10: he took the waypoint off, and our diamond, hidden under it,
+-- came back and stayed, at every log in)
+local onPin
+local function waypointPin()
+  for key, p in pairs(pins()) do if isWaypoint(p) then return key end end
+end
+P.WaypointPin = function() return onPin end
+PW:On("USER_WAYPOINT_UPDATED", function()
+  local api = rawget(_G, "C_Map")
+  local okH, has = pcall(api and api.HasUserWaypoint or function() return false end)
+  if onPin and not (okH and has) and pins()[onPin] then
+    pins()[onPin] = nil
+    PW:Changed()
+  end
+  onPin = waypointPin()
+  P.Draw()
+end)
+PW:On("PLAYER_ENTERING_WORLD", function() onPin = waypointPin() end)

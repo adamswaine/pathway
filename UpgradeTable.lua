@@ -31,7 +31,9 @@ local COLS = {
 local SLOT_W, WORN_W, CELL_W, ROW_H, GAP, LEFT = 100, 62, 172, 30, 2, 12   -- (SLOT_W: the name and its arrows; WORN_W: an icon)
 local MAX_ROWS = 17                    -- (rings and trinkets one row per slot: user 2026-12-09)
 local LIST_MAX = 15                    -- a slot's options per source, one per row (Gear.lua: up to 14 now, one for later)
-local CHECK_EVERY, MIN_OVERLAP = 0.25, 24   -- making room: how often it checks, and how far over the Character window counts
+local MIN_OVERLAP = 24   -- (/pw room: how far over the Character window counts as no room)
+-- its layer (user 2026-12-10, in place of collapsing): over the usual windows (MEDIUM) when in front, under them behind
+local FRONT, BACK = "HIGH", "LOW"
 local ROW_SEP, EDGE = 6, 2
 local ICON = 26                        -- the item icons in the cells and Your best             -- the space between slots, and the width of the border round each
 -- each slot's colour (user 2026-12-09: "coloured borders around each of the armor item types"): a border round its
@@ -64,9 +66,39 @@ local stretched = false   -- anchored top and bottom (beside the Upgrades panel)
 local slotView            -- the one-slot view: its columns of cells (and all of them in one list)
 
 local function open() return PathwayDB and PathwayDB.tableOpen == true end
+-- the room beside the Character window (user 2026-12-10, option 1): with too little (Professions on the left pushes
+-- the Character window to the middle), it shrinks to fit, down to MIN_FIT; with less than that it steps aside until
+-- there's room again, still expanded (no collapse, no chat line). fitScale: its scale now; nil: stepped aside
+local MIN_FIT = 0.8
+local fitScale = 1
+-- its width at full size, for the columns on show (as T.Paint sets it)
+local columns
+local function fullWidth() return LEFT * 2 + SLOT_W + WORN_W + #columns() * (CELL_W + GAP) end
+-- the scale it fits at (1: full size), or nil if not even MIN_FIT fits. Unknown positions: full size.
+local function fitFor()
+  local cf, ui, pane = PW.W.G("CharacterFrame"), rawget(_G, "UIParent"), PW.W.G("PathwayUpgradesPane")
+  if not (cf and ui and cf.GetRight and ui.GetRight) then return 1 end
+  local cr, sr = cf:GetRight(), ui:GetRight()
+  if not (cr and sr) then return 1 end
+  local cs = cf.GetEffectiveScale and cf:GetEffectiveScale() or 1
+  local us = ui.GetEffectiveScale and ui:GetEffectiveScale() or 1
+  local ps = (pane and pane.GetEffectiveScale and pane:GetEffectiveScale()) or cs
+  local room = sr * us - cr * cs - JOIN_X * ps           -- (pixels, from the window's right edge to the screen's)
+  local need = fullWidth() * ps
+  if need <= 0 then return 1 end
+  local sc = room / need
+  if sc >= 1 then return 1 end
+  if sc < MIN_FIT then return nil end
+  return math.floor(sc * 100) / 100
+end
+-- whether it's showing: expanded, and room for it (the panel acts as collapsed meanwhile, its buttons on the panel)
+function T.Showing() return open() and fitScale ~= nil end
+-- room beside the Character window for it, open or not (the Expand button is greyed without)
+function T.HasRoom() return fitScale ~= nil end
+function T.Scale() return fitScale end
 
 -- the columns on show: the sources ticked in settings that have data
-local function columns()
+function columns()
   local want = PW.World.Sources()
   local out = {}
   for _, c in ipairs(COLS) do
@@ -175,6 +207,11 @@ local function makeCell(parent)
   -- Saved for later (user 2026-12-09): a star on the icon's corner, gold once saved; on hover only until then
   c.star = PW.Saved.Star(c, c.icon, "TOPLEFT", -5, 5, function() return c.u, c.slot, c.set end, { c, c.icon })
   c.starShow = c.star.Refresh
+  -- in the Saved view a "-" in the star's place takes it off the list (user 2026-12-10: no quick way to)
+  c.minus = PW.Saved.Minus(c, function() return c.savedKey end)
+  c.minus:SetPoint("TOPLEFT", c.icon, "TOPLEFT", -5, 5)
+  if c.minus.SetFrameLevel and c.icon.GetFrameLevel then c.minus:SetFrameLevel((c.icon:GetFrameLevel() or 1) + 3) end
+  c.minus:Hide()
   c.empty = text(c, "GameFontDisableSmall", "CENTER"); c.empty:SetPoint("CENTER")
   return c
 end
@@ -213,9 +250,8 @@ local function build()
   frame:SetPoint("TOPLEFT", cf, "TOPRIGHT", JOIN_X, 0)
   if parent ~= cf then frame:SetPoint("BOTTOMLEFT", parent, "BOTTOMRIGHT", JOIN_X, 0); stretched = true end
   if frame.SetClampedToScreen then frame:SetClampedToScreen(true) end
-  -- under other windows (user 2026-12-10: collapsing when the bags' corner touched it was annoying): on the LOW layer,
-  -- below the Character window and every window or addon frame on the usual MEDIUM layer or above, which draw over it
-  if frame.SetFrameStrata then frame:SetFrameStrata("LOW") end
+  -- its layer: on top when it opens, behind a window opened after it, and a click decides from then on (T.SetLayer)
+  if frame.SetFrameStrata then frame:SetFrameStrata(FRONT) end
   frame:SetFrameLevel((cf.GetFrameLevel and cf:GetFrameLevel() or 1) + 6)
   frame:EnableMouse(true)
   if tmpl == "ButtonFrameTemplate" then
@@ -329,19 +365,14 @@ local function build()
   frame.intro:SetPoint("RIGHT", frame.bestBtn, "LEFT", -96, 0)
   -- the foot: ForeverDB's credit, when its data shows
   frame.note = text(frame, "GameFontDisableSmall"); frame.note:SetPoint("BOTTOMLEFT", LEFT + 4, 10); frame.note:SetPoint("RIGHT", -14, 0)
-  local since = 0
-  frame:SetScript("OnUpdate", function(_, dt)
-    since = since + (dt or 0)
-    if since < CHECK_EVERY then return end
-    since = 0
-    T.MakeRoom()
-  end)
+  frame:HookScript("OnShow", function() T.SetLayer(true) end)
   frame:Hide()
 end
 
 local function paintCell(c, u, res, set, row, slot, color)
   c.u, c.slot, c.set = u, slot, set
   c.starShow(false)
+  c.minus:SetShown(c.savedKey ~= nil)   -- (the Saved view: set by T.Paint)
   local r, g, b = color[1], color[2], color[3]
   if not u then
     c.icon:Hide(); c.pct:SetText(""); c.act:Hide(); c.name:SetText(""); c.price:SetText("")
@@ -436,6 +467,12 @@ local function paintSavedCell(c, e, st, res, set, color)
   c.ok, c.baseA = false, 0.8
   c:SetAlpha(0.8)
   c.starShow(false)
+  -- sold on the AH: its button still puts it on your list, so it's there when it's back; you have better: none
+  local t = PW.Saved.Target(e, st)
+  if t then
+    c.u = t
+    c.act:Show(); c.act.icon:SetTexture(listed(t) and TICK or LIST_ICON)
+  end
 end
 -- the saved view's rows (user 2026-12-09: the Saved tab while expanded shows the saved items in the table's columns):
 -- a slot with saved items gets as many rows as its fullest column; its name and your best on the first
@@ -469,8 +506,11 @@ local function savedRows(set, cols)
 end
 
 function T.Paint(res, set, message)
+  fitScale = fitFor()   -- (collapsed too: the Expand button is greyed without room)
   if not open() then if frame then frame:Hide() end return end
+  if not fitScale then if frame then frame:Hide() end return end
   if not frame then build() end
+  if frame.SetScale and frame:GetScale() ~= fitScale then frame:SetScale(fitScale) end
   frame:Show()
   local cols = columns()
   local width = SLOT_W + WORN_W + #cols * (CELL_W + GAP)
@@ -556,8 +596,9 @@ function T.Paint(res, set, message)
         if c and not selRow then
           cell:SetWidth(CELL_W)
           cell:ClearAllPoints(); cell:SetPoint("LEFT", colX(i), 0)
+          local e = savedMode and data.saved[c.key] and data.saved[c.key][data.k] or nil
+          cell.star.off, cell.savedKey = e ~= nil, e and e.key or nil
           if savedMode then
-            local e = data.saved[c.key] and data.saved[c.key][data.k]
             if e then paintSavedCell(cell, e, PW.Saved.Status(e), res, set, c.color)
             else paintCell(cell, nil, res, set, data, data.slot, c.color) end
           else
@@ -626,7 +667,9 @@ end
 -- what carries over (user 2026-12-09): expanding always opens on All, with the slot the panel was showing lit;
 -- collapsing takes the panel to the slot picked in the expanded view, or (picked nothing: All) back where it was
 function T.Toggle(on)
-  if on == nil then on = not open() end
+  if on == nil then on = not T.Showing() end
+  if on and not T.HasRoom() then return end   -- (the Expand button is greyed then, its tooltip says why)
+  if on then T.HookWindows() end
   if on and not open() then PW.tableSel = nil
   elseif not on and open() and PW.tableSel and T.selSlot then PW.charSel = T.selSlot end
   PathwayDB.tableOpen = on and true or nil
@@ -636,11 +679,67 @@ end
 function T.Frame() return frame end
 
 ---------------------------------------------------------------------------
--- making room (user 2026-12-09: with another window open, the expanded view clipped over it): while it's open,
--- every quarter second it looks for another window over its space and, if one is there, collapses and says which.
--- A window: one of the game's panels (UIPanelWindows), one Escape closes (UISpecialFrames: most addons' windows),
--- or a bag. Ours are left out, and the Character window it sits beside.
+-- layering (user 2026-12-10: "I don't like the auto collapsing anymore"; it collapsed on another window, then when
+-- there was no room beside the Character window). Never collapses on its own now. It opens on top of other windows
+-- (expanding, or the Character window opening with it expanded); a window opened after it goes over it; a click on it,
+-- the Character window or Pathway's panel brings it back in front, a click on another window puts it behind.
+-- A window: one of the game's panels (UIPanelWindows), one Escape closes (UISpecialFrames: most addons' windows), a
+-- bag, or a vendor, trainer, bank, mail or Auction House opening.
 ---------------------------------------------------------------------------
+function T.SetLayer(front)
+  if not frame then return end
+  local want = front and FRONT or BACK
+  if frame:GetFrameStrata() ~= want then
+    frame:SetFrameStrata(want)
+    if PW.CT.Redock then PW.CT.Redock() end   -- (the build tabs and buttons on its top bar follow it)
+  end
+  if front and frame.Raise then frame:Raise() end
+end
+function T.InFront() return frame ~= nil and frame:GetFrameStrata() == FRONT end
+-- whether a frame is part of Pathway's Character window app: the view, the Character window, Pathway's panel
+local function ours(f)
+  local cf, pane = PW.W.G("CharacterFrame"), PW.W.G("PathwayUpgradesPane")
+  local n = 0
+  while type(f) == "table" and n < 50 do
+    if f == frame or (cf and f == cf) or (pane and f == pane) then return true end
+    f = f.GetParent and f:GetParent() or nil
+    n = n + 1
+  end
+  return false
+end
+T.Ours = ours
+-- a click anywhere: on ours, in front; on another window, behind (the game world: as it was)
+function T.OnClickAnywhere()
+  if not (frame and frame:IsVisible()) then return end
+  local foci = rawget(_G, "GetMouseFoci")
+  local focus = (type(foci) == "function" and (foci() or {})[1]) or (rawget(_G, "GetMouseFocus") and GetMouseFocus()) or nil
+  if not focus then return end
+  if ours(focus) then T.SetLayer(true)
+  elseif focus ~= rawget(_G, "WorldFrame") then T.SetLayer(false) end
+end
+PW:On("GLOBAL_MOUSE_DOWN", function() T.OnClickAnywhere() end)
+-- a window opening after it: behind
+local function behind() if frame and frame:IsVisible() then T.SetLayer(false) end end
+local hookedShow = {}
+local function hookShow(name)
+  if type(name) ~= "string" or hookedShow[name] then return end
+  local f = PW.W.G(name)
+  if type(f) ~= "table" or not f.HookScript or f == frame or ours(f) then return end
+  hookedShow[name] = true
+  f:HookScript("OnShow", behind)
+end
+function T.HookWindows()
+  for _, n in ipairs(UISpecialFrames or {}) do pcall(hookShow, n) end
+  for n in pairs(UIPanelWindows or {}) do pcall(hookShow, n) end
+  for i = 1, 13 do pcall(hookShow, "ContainerFrame" .. i) end
+end
+PW:On("PLAYER_LOGIN", function() T.HookWindows() end)
+PW:On("ADDON_LOADED", function() T.HookWindows() end)   -- (windows that come with an addon or a game part loading later)
+for _, ev in ipairs({ "MERCHANT_SHOW", "AUCTION_HOUSE_SHOW", "BANKFRAME_OPENED", "MAIL_SHOW", "GOSSIP_SHOW", "TRAINER_SHOW",
+  "TRADE_SKILL_SHOW", "CRAFT_SHOW", "QUEST_DETAIL", "QUEST_GREETING", "TAXIMAP_OPENED", "TRADE_SHOW", "GUILDBANKFRAME_OPENED" }) do
+  PW:On(ev, behind)
+end
+
 local function rect(f)
   local l, r, t, b = f.GetLeft and f:GetLeft(), f.GetRight and f:GetRight(), f.GetTop and f:GetTop(), f.GetBottom and f:GetBottom()
   if not (l and r and t and b) then return end
@@ -649,8 +748,7 @@ local function rect(f)
 end
 local BAGS = {}   -- (for /pw room)
 for i = 1, 13 do BAGS[i] = "ContainerFrame" .. i end
--- whether there's no room for it: other windows just draw over it (it's on the LOW layer, user 2026-12-10); only the
--- Character window itself, when the view would sit over it, collapses it
+-- whether there's no room for it beside the Character window (/pw room only: it no longer collapses, user 2026-12-10)
 function T.Blocker()
   if not (frame and frame:IsVisible()) then return end
   local l = rect(frame)
@@ -694,13 +792,26 @@ function T.RoomReport()
   out.blocker = noRoom and "no room beside the Character window" or name
   return out
 end
-function T.MakeRoom()
-  local f, name, noRoom = T.Blocker()
-  if not f then return false end
-  T.Toggle(false)
-  PW:Print("collapsed the expanded Upgrades view: no room beside the Character window.")
-  return true
-end
+-- room coming or going while it's open (a window on the Character window's left opening or closing): four times a
+-- second, only while Pathway's panel is showing
+local watch = CreateFrame("Frame")
+local since = 0
+watch:SetScript("OnUpdate", function(_, dt)
+  since = since + (dt or 0)
+  if since < 0.25 then return end
+  since = 0
+  local pane = PW.W.G("PathwayUpgradesPane")
+  if not (pane and pane:IsVisible()) then return end
+  local now = fitFor()
+  if now == fitScale then return end
+  -- (collapsed, only room coming or going matters: the Expand button)
+  local was = fitScale
+  fitScale = now
+  if open() or (was == nil) ~= (now == nil) then PW:PaintCharacterTab() end
+end)
+T.Watch = watch
+-- (never collapses on its own any more: T.SetLayer)
+function T.MakeRoom() return false end
 
 ---------------------------------------------------------------------------
 -- the Upgrades panel while the expanded view is open (user 2026-12-09, ideas 1-3): a line at the top (what to do,

@@ -795,13 +795,17 @@ function setLines(list)
 end
 
 -- "Add waypoint" / "Waypoint Added" for a place to go (a pattern's vendor, a trainer): marks it on your map, or takes it off
-local function waypointButton(pinKey, src, name, icon, id, what, label)
+-- (for: what a trainer's pin is for, so it goes once done: { prof, cap } or { spell })
+local function waypointButton(pinKey, src, name, icon, id, what, label, forWhat)
   local onMap = PW.Pins.Has(pinKey)
   -- (an icon: the diamond, a tick on it once it's on your map; user 2026-12-09, the Key says what it is)
   return { text = onMap and "Waypoint Added" or (label or "Add waypoint"), icon = Widgets.DIAMOND, on = onMap,
     onClick = function()
       if PW.Pins.Has(pinKey) then PW.Pins.Remove(pinKey)
-      else PW.Pins.Mark({ key = pinKey, id = id, src = src, d = { name = name, icon = icon } }) end
+      else
+        local f = forWhat or {}
+        PW.Pins.Mark({ key = pinKey, id = id, src = src, d = { name = name, icon = icon }, prof = f.prof, cap = f.cap, spell = f.spell })
+      end
       PW:PaintProfessions()
     end,
     tip = (function()
@@ -1064,7 +1068,8 @@ local function rankRow(p, cap)
   local pinKey = "trainer:" .. p.name .. (p.unlearned and (":" .. cap) or "")
   local what = cap == 1 and ("Learn " .. p.name) or ("Train " .. r[1])
   local btn = tr and tr.map and waypointButton(pinKey, tr, what, p.icon, nil,
-    { tr.name or "Trainer", (tr.title and ("<" .. tr.title .. ">, ") or "") .. (tr.zone or "?"), "this trainer" }, "Add Trainer Waypoint") or nil
+    { tr.name or "Trainer", (tr.title and ("<" .. tr.title .. ">, ") or "") .. (tr.zone or "?"), "this trainer" }, "Add Trainer Waypoint",
+    { prof = p.name, cap = cap }) or nil
   local tip = { what,
     { "Needs level", ready and tostring(r[2]) or (RED .. r[2] .. "  (you're " .. lvl .. ")|r") },
     (not cost) and { "Cost", "not known yet (shown at the trainer)" } or nil,

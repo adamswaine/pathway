@@ -261,7 +261,72 @@ function PW.UpgradeInfo(u, res, set, row)
 end
 
 -- shared with the all-slots table (UpgradeTable.lua)
-PW.CT = { itemButton = itemButton, ROW_BTN = ROW_BTN }
+-- an upgrade's one button (the panel's rows, the Saved list): its words, what a click does, its tooltip. u.src: a
+-- waypoint (vendor, quest, drop); none: the AH list
+local function actLabel(u)
+  if u.src then
+    if PW.Pins.Has(u.key) then return ROW_BTN.mapOn, true end
+    return (u.src.kind == "vendor" and ROW_BTN.vendor)
+      or (u.src.kind == "drop" and (u.src.dungeon and ROW_BTN.dungeon or ROW_BTN.mob)) or ROW_BTN.quest, false
+  end
+  if PW.Shop.Has(u.key) then return ROW_BTN.ahOn, true end
+  return ROW_BTN.ah, false
+end
+local function actDo(u)
+  if not u then return end
+  if u.src then
+    if PW.Pins.Has(u.key) then PW.Pins.Remove(u.key)
+    elseif u.src.map then PW.Pins.Mark(u)
+    else
+      -- nowhere the map can show (a quest started by an item, a giver inside a dungeon...): say what's known
+      -- instead of a greyed button that couldn't even explain itself (user, 2026-12-04)
+      local title, lines = PW.World.Describe(u.src, false)
+      PW:Print(title .. ": " .. table.concat(lines, " ") .. " (no map location known, so no pin.)")
+    end
+  elseif PW.Shop.Has(u.key) then PW.Shop.Remove(u.key) else PW.Shop.Add(PW.Shop.FromUpgrade(u)) end
+end
+local function actTip(owner, u)
+  if not u then return end
+  GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+  if u.src then
+    local title, lines = PW.World.Describe(u.src, PW.Pins.Has(u.key))
+    GameTooltip:SetText(title)
+    for _, l in ipairs(lines) do GameTooltip:AddLine(l, .9, .9, .9, true) end
+  else
+    local on = PW.Shop.Has(u.key)
+    GameTooltip:SetText(on and "On your shopping list" or "Add to your shopping list")
+    GameTooltip:AddLine(on and "Click to take it off the list." or "It opens beside the Auction House next time you're there.", .9, .9, .9, true)
+  end
+  GameTooltip:Show()
+end
+-- the button as wide as its longest label (user 2026-12-07: only as wide as it needs, so the text gets the room)
+local function actButton(parent, h)
+  local b = PW.W.button(parent, 100, h or 22, ROW_BTN.ah)
+  local fs = b.GetFontString and b:GetFontString()
+  local widest = 0
+  if fs and fs.GetStringWidth then
+    local was = fs:GetText()
+    for _, label in pairs(ROW_BTN) do
+      fs:SetText(label)
+      local w = fs:GetStringWidth() or 0
+      if w > widest then widest = w end
+    end
+    fs:SetText(was)
+  end
+  if widest > 0 then b:SetWidth(math.ceil(widest) + 16) end
+  return b
+end
+-- paint it for u (nil: hidden)
+local function actPaint(b, u)
+  b:SetShown(u ~= nil)
+  if not u then return end
+  local label, on = actLabel(u)
+  b:SetText(label)
+  b:SetEnabled(true)
+  if on then b:LockHighlight() else b:UnlockHighlight() end
+end
+
+PW.CT = { itemButton = itemButton, ROW_BTN = ROW_BTN, actButton = actButton, actPaint = actPaint, actDo = actDo, actTip = actTip }
 
 ---------------------------------------------------------------------------
 -- trying items on: the model wears them, the slot shows them, and the stats pane shows what they change
@@ -595,7 +660,24 @@ local function buildPane()
     pane.allBtn = PW.W.button(pane, 80, 20, "Expand")
     pane.allBtn:SetPoint("RIGHT", settingsBtn, "LEFT", -4, 0)
     pane.allBtn:SetScript("OnClick", function() PW.UpgradeTable.Toggle() end)
-    tip(pane.allBtn, "Every slot at once", "A table beside the Character window: each slot's best upgrade from the Auction House, vendors, quests and drops.")
+    -- greyed while there's no room beside the Character window, its tooltip saying why (user 2026-12-10: not a chat line)
+    if pane.allBtn.SetMotionScriptsWhileDisabled then pane.allBtn:SetMotionScriptsWhileDisabled(true) end
+    pane.allBtn:SetScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      if not PW.UpgradeTable.HasRoom() then
+        GameTooltip:SetText("No room to expand")
+        GameTooltip:AddLine("There isn't room beside the Character window for the table. Close the window on its left "
+          .. "(Professions, for example) and it can open"
+          .. (PathwayDB.tableOpen and "; it comes back by itself." or "."), .9, .9, .9, true)
+      else
+        local open = PW.UpgradeTable.Showing()
+        GameTooltip:SetText(open and "Back to the panel" or "Every slot at once")
+        GameTooltip:AddLine(open and "Closes the table beside the Character window."
+          or "A table beside the Character window: each slot's best upgrade from the Auction House, vendors, quests and drops.", .9, .9, .9, true)
+      end
+      GameTooltip:Show()
+    end)
+    pane.allBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   end
   resetBtn = PW.W.button(pane, 100, 22, "Take off all")
   resetBtn:SetPoint("TOPRIGHT", -12, -30)
@@ -707,52 +789,11 @@ local function buildPane()
     -- Waypoint / Waypoint Added (user 2026-12-07: as the Professions page; "Map the drop" didn't say where it goes).
     -- Wider, in the middle of the row's height, so the name and details get the room the Try on button took.
     -- (user 2026-12-07: only as wide as its longest label, right up to the arrows, so the text gets the room)
-    r.list = PW.W.button(r, 100, 22, ROW_BTN.ah)
-    do
-      local fs = r.list.GetFontString and r.list:GetFontString()
-      local widest = 0
-      if fs and fs.GetStringWidth then
-        local was = fs:GetText()
-        for _, label in pairs(ROW_BTN) do
-          fs:SetText(label)
-          local w = fs:GetStringWidth() or 0
-          if w > widest then widest = w end
-        end
-        fs:SetText(was)
-      end
-      if widest > 0 then r.list:SetWidth(math.ceil(widest) + 16) end
-    end
+    r.list = actButton(r, 22)
     -- in the bottom right corner, left of the gain word (user 2026-12-07: in the middle it cut the name short)
     r.list:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", -48, 3)
-    r.list:SetScript("OnClick", function()
-      local u = r.u
-      if not u then return end
-      if u.src then
-        if PW.Pins.Has(u.key) then PW.Pins.Remove(u.key)
-        elseif u.src.map then PW.Pins.Mark(u)
-        else
-          -- nowhere the map can show (a quest started by an item, a giver inside a dungeon...): say what's known
-          -- instead of a greyed button that couldn't even explain itself (user, 2026-12-04)
-          local title, lines = PW.World.Describe(u.src, false)
-          PW:Print(title .. ": " .. table.concat(lines, " ") .. " (no map location known, so no pin.)")
-        end
-      elseif PW.Shop.Has(u.key) then PW.Shop.Remove(u.key) else PW.Shop.Add(PW.Shop.FromUpgrade(u)) end
-    end)
-    r.list:SetScript("OnEnter", function(self)
-      local u = r.u
-      if not u then return end
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-      if u.src then
-        local title, lines = PW.World.Describe(u.src, PW.Pins.Has(u.key))
-        GameTooltip:SetText(title)
-        for _, l in ipairs(lines) do GameTooltip:AddLine(l, .9, .9, .9, true) end
-      else
-        local on = PW.Shop.Has(u.key)
-        GameTooltip:SetText(on and "On your shopping list" or "Add to your shopping list")
-        GameTooltip:AddLine(on and "Click to take it off the list." or "It opens beside the Auction House next time you're there.", .9, .9, .9, true)
-      end
-      GameTooltip:Show()
-    end)
+    r.list:SetScript("OnClick", function() actDo(r.u) end)
+    r.list:SetScript("OnEnter", function(self) actTip(self, r.u) end)
     r.list:SetScript("OnLeave", function() GameTooltip:Hide() end)
     -- two lines: the name, then the price (user 2026-12-07: the front clean; the stats are in the game's tooltip, where
     -- to get it and what it needs in ours)
@@ -823,7 +864,9 @@ end
 -- (user 2026-12-09: "the tabs for different builds, the settings and the collapse button ... on the main expanded
 -- window on the top bar"). The same buttons move, so they work the same in both.
 local topHost
-local function dockTop(host)
+local dockTop
+PW.CT.Redock = function() local h = topHost; topHost = nil; if h then dockTop(h) end end   -- (the view changed layer)
+function dockTop(host)
   if not host or host == topHost then return end
   topHost = host
   -- above the window's own art: its border and title bar are frames over its children (user 2026-12-09: Settings
@@ -861,7 +904,7 @@ local function layoutBuildButtons(n)
   local right = SAVED_TAB_W + 8
   local pt = pane.previewTab
   -- (not while expanded: the panel at the bottom left is the preview there, user 2026-12-09)
-  if pt then pt:SetShown(PathwayDB.tableOpen ~= true) end
+  if pt then pt:SetShown(not (PW.UpgradeTable and PW.UpgradeTable.Showing())) end
   if pt and pt:IsShown() then
     pt:ClearAllPoints(); pt:SetPoint("TOPRIGHT", st, "TOPLEFT", -4, 0)
     PW.W.setTabText(pt, pt.pwLabel or "Preview", SAVED_TAB_W)
@@ -1184,6 +1227,17 @@ local function restoreGameLook()
     if p and t and p:IsShown() then setTabLook(t, true) return end
   end
 end
+-- the Character page (not Reputation, Skills, PvP...) is the one showing
+local function onPage()
+  local pd = G("PaperDollFrame")
+  return not pd or (pd.IsVisible and pd:IsVisible()) and true or false
+end
+-- off the Character page with Upgrades open: our panel (and the expanded view on it) and the slot covers step away;
+-- Upgrades stays picked, so they come back with the page
+local function awayFromPage()
+  if pane then pane:Hide() end
+  for _, c in pairs(covers) do c:Hide() end
+end
 local switching = false
 local placeTab, enforceLooks   -- defined below; setActive re-places the buttons once the stats are laid out
 local function setActive(on)
@@ -1448,11 +1502,20 @@ local function ensure()
   end
   sideTab:Show()
   syncSide()
-  -- Reputation or Skills in front: the tab isn't lit; back on the Character page it is again if Upgrades is open
+  -- Reputation, Skills or PvP in front: the tab isn't lit; back on the Character page it is again if Upgrades is open.
+  -- Our panel and the expanded view belong to the Character page: they go with it and come back with it (user
+  -- 2026-12-10: pressing H for PvP, a page of the same window, left them up, and reopening on PvP drew the game's
+  -- stats over it)
   local pd = G("PaperDollFrame")
   if pd and pd.HookScript then
-    pd:HookScript("OnShow", syncSide)
-    pd:HookScript("OnHide", syncSide)
+    pd:HookScript("OnShow", function()
+      syncSide()
+      if active then C_Timer.After(0, function() if active and onPage() then setActive(true) end end) end
+    end)
+    pd:HookScript("OnHide", function()
+      syncSide()
+      if active then awayFromPage() end
+    end)
   end
   tab:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText("Upgrades")
@@ -1486,7 +1549,10 @@ local function ensure()
   if CharacterFrame.HookScript then
     CharacterFrame:HookScript("OnShow", function()
       placeTab(); C_Timer.After(0, placeTab); C_Timer.After(0.5, function() PW.sideCached = nil; placeTab() end)
-      if active then C_Timer.After(0, function() setActive(true) end) end
+      -- (opened on the Character page: its OnShow above brings ours back; on another page: ours stays away, and the
+      -- game isn't told to show its stats there)
+      if active and not G("PaperDollFrame") then C_Timer.After(0, function() setActive(true) end)
+      elseif active then C_Timer.After(0, function() if active and not onPage() then awayFromPage() end end) end
     end)
     CharacterFrame:HookScript("OnHide", function()
       for _, c in pairs(covers) do c:Hide() end
@@ -1550,7 +1616,7 @@ function PW:PaintCharacterTab()
   end
   local sets = res and res.sets or {}
   -- expanded, Preview isn't a tab (the panel is the preview): back to the build
-  if PathwayDB.tableOpen == true and PW.panelView == "preview" then PW.panelView = nil end
+  if PW.UpgradeTable and PW.UpgradeTable.Showing() and PW.panelView == "preview" then PW.panelView = nil end
   PW.setIndex = math.min(PW.setIndex or 1, math.max(1, #sets))
   local set = sets[PW.setIndex]
   for i, b in ipairs(buildBtns) do
@@ -1649,8 +1715,12 @@ function PW:PaintCharacterTab()
   if pane.listAll then pane.listAll:SetShown(tryCount > 0 and not hasPreview) end
   layoutBuildButtons(math.max(#sets, 1))   -- again, now the right-hand buttons are settled
   if PW.UpgradeTable then PW.UpgradeTable.Paint(res, set, message) end
-  local expanded = PW.UpgradeTable ~= nil and PathwayDB.tableOpen == true   -- (a build without the table ignores it)
-  if pane.allBtn then pane.allBtn:SetText(expanded and "Collapse" or "Expand") end
+  -- (a build without the table ignores it; no room beside the Character window: as collapsed until there is)
+  local expanded = PW.UpgradeTable ~= nil and PW.UpgradeTable.Showing()
+  if pane.allBtn then
+    pane.allBtn:SetText(expanded and "Collapse" or "Expand")
+    pane.allBtn:SetEnabled(PW.UpgradeTable.HasRoom())
+  end
   -- the build tabs and buttons: on the expanded view's top bar while it's open, else on the panel
   dockTop(expanded and PW.UpgradeTable.Frame() or pane)
   setSlotsFaded(expanded, true)
@@ -1761,20 +1831,8 @@ function PW:PaintCharacterTab()
       local p = PW.preview[sel]
       local tried = p and p.key == u.key
       r.icon.extra = tried and "Trying this on. Click to take it off." or "Click to try it on."
-      local listed
-      if u.src then
-        listed = PW.Pins.Has(u.key)
-        -- a drop: the dungeon's entrance, or the mob out in the world
-        r.list:SetText(listed and ROW_BTN.mapOn
-          or ((u.src.kind == "vendor" and ROW_BTN.vendor)
-            or (u.src.kind == "drop" and (u.src.dungeon and ROW_BTN.dungeon or ROW_BTN.mob)) or ROW_BTN.quest))
-        r.list:SetEnabled(true)
-      else
-        listed = PW.Shop.Has(u.key)
-        r.list:SetText(listed and ROW_BTN.ahOn or ROW_BTN.ah)
-        r.list:SetEnabled(true)
-      end
-      if listed then r.list:LockHighlight() else r.list:UnlockHighlight() end
+      -- (a drop: the dungeon's entrance, or the mob out in the world)
+      actPaint(r.list, u)
       if tried then r.bg:SetColorTexture(0.2, 1, 0.2, 0.15) else r.bg:SetColorTexture(1, 1, 1, 0.04) end
       if SetItemButtonTexture then pcall(SetItemButtonTexture, r.icon, u.d.icon or 134400) else r.icon.icon:SetTexture(u.d.icon or 134400) end
       if SetItemButtonQuality then pcall(SetItemButtonQuality, r.icon, u.d.q, u.d.link) end
