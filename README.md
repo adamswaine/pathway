@@ -19,7 +19,7 @@ $a = "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns"; $t =
 
 Or by hand: download the ZIP (Code > Download ZIP), and put its folder in `World of Warcraft/_forever_/Interface/AddOns/`, renamed to `Pathway`.
 
-Optional, read in game when installed: [QuestieDB](https://github.com/Questie/QuestieDB) (quest rewards on the Upgrades tab), [ForeverCore](https://github.com/cjber/forever-core) (Pathway adds its own profession window tab without it), Auctionator (its scans).
+Optional, read in game when installed: [QuestieDB](https://github.com/Questie/QuestieDB) (a fallback for quest givers and places ForeverDB lacks), [ForeverCore](https://github.com/cjber/forever-core) (Pathway adds its own profession window tab without it), Auctionator (its scans).
 
 ## Commands
 
@@ -27,7 +27,7 @@ Optional, read in game when installed: [QuestieDB](https://github.com/Questie/Qu
 
 ## Data
 
-Data from ForeverDB.net (https://foreverdb.net): trainers, recipe and rank prices, pattern vendors and quests, gathering zones, dungeon loot. Recipe, zone, pattern and herb node details also come from Wowhead's WoW Forever pages. QuestieDB is only read while the game runs; none of its data is copied into Pathway.
+Data from ForeverDB.net (https://foreverdb.net): trainers, recipe and rank prices, pattern vendors and quests, quest rewards and requirements, vendor gear and its reputation, rare mobs and their loot, dungeon loot and entrances, zone levels, gathering zones. Recipe, zone, pattern and herb node details also come from Wowhead's WoW Forever pages. QuestieDB is only read while the game runs; none of its data is copied into Pathway.
 
 ## Licence
 
