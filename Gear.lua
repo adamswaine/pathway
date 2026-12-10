@@ -27,8 +27,24 @@ PW.ORDER = { "head", "neck", "shoulder", "back", "chest", "wrist", "hands", "wai
   "trinket", "weapons", "offhand", "ranged" }
 PW.SLOT_NAMES = { head = "Head", neck = "Neck", shoulder = "Shoulders", back = "Back", chest = "Chest",
   wrist = "Wrists", hands = "Hands", waist = "Waist", legs = "Legs", feet = "Feet", ring = "Ring",
-  trinket = "Trinket", weapons = "Weapon", offhand = "Off hand", ranged = "Ranged" }
+  trinket = "Trinket", weapons = "Weapon", offhand = "Off hand", ranged = "Ranged",
+  ring1 = "Ring 1", ring2 = "Ring 2", trinket1 = "Trinket 1", trinket2 = "Trinket 2" }
+-- the advice rows: one per slot group, but rings and trinkets one per slot (user 2026-12-09: with a trinket slot
+-- empty, a single Trinket row compared against the weaker of your two hid a big upgrade). Each: its key, the item
+-- group it takes and, for those two, its own slot
+local ROWS = {}
+PW.ROW_ORDER = {}
+for _, g in ipairs(PW.ORDER) do
+  local slots = GROUP_SLOTS[g]
+  if slots and #slots == 2 then
+    for i = 1, 2 do ROWS[#ROWS + 1] = { key = g .. i, g = g, slot = slots[i] } end
+  else
+    ROWS[#ROWS + 1] = { key = g, g = g }
+  end
+end
+for i, r in ipairs(ROWS) do PW.ROW_ORDER[i] = r.key end
 local NO_ARMOR_TYPE = { neck = true, ring = true, trinket = true, back = true }
+local SOURCE_LIST = 14  -- per source in a slot's lists (the all-slots table's one-slot view): this many now, one later
 local RELIC = { PALADIN = 7, DRUID = 8, SHAMAN = 9 }   -- libram, idol, totem (armour subclasses)
 
 -- can this class wear it? (armour type by level, weapon types, shields, held items, relics; cloaks for everyone)
@@ -201,6 +217,51 @@ PW:On("PLAYER_LOGOUT", function()
     out[key] = t
   end
   db.itemCache.items = out
+end)
+-- the saved upgrade lists, smaller (2026-12-09: 233 KB for one character). Each item there is saved without what's
+-- worked out again when read (link, icon, slot group, type: the item's key brings them back), and each slot's best per
+-- source (bySource) isn't saved at all: it's the first of that source's list, put back on load. At logout only: the
+-- lists in use this session keep everything.
+local LAZY_LIST = { "link", "icon", "group", "classID", "subID" }
+PW:On("PLAYER_LOGOUT", function()
+  local cd = PW.CharData and PW:CharData()
+  local up = cd and cd.upgrades
+  if type(up) ~= "table" or type(up.sets) ~= "table" then return end
+  local function copy(t) local c = {} for k, v in pairs(t) do c[k] = v end return c end
+  local done = {}   -- (one item in several lists: slimmed once)
+  local function slim(u)
+    if type(u) ~= "table" or type(u.d) ~= "table" or not u.key then return u end
+    if done[u] then return done[u] end
+    local c, d = copy(u), copy(u.d)
+    for _, f in ipairs(LAZY_LIST) do d[f] = nil end
+    d._k = nil
+    c.d = d
+    done[u] = c
+    return c
+  end
+  local out = copy(up)
+  out.sets = {}
+  for i, st in ipairs(up.sets) do
+    local s2 = copy(st)
+    s2.rows = {}
+    for j, row in ipairs(st.rows or {}) do
+      local r2 = copy(row)
+      r2.ups = {}
+      for k, u in ipairs(row.ups or {}) do r2.ups[k] = slim(u) end
+      if row.sourceLists then
+        r2.sourceLists = {}
+        for k, l in pairs(row.sourceLists) do
+          local l2 = {}
+          for n, u in ipairs(l) do l2[n] = slim(u) end
+          r2.sourceLists[k] = l2
+        end
+        r2.bySource = nil
+      end
+      s2.rows[j] = r2
+    end
+    out.sets[i] = s2
+  end
+  cd.upgrades = out
 end)
 
 function PW.ForgetItems()
@@ -438,7 +499,7 @@ local running, again = false, false
 -- opening the Upgrades tab used to re-score every Auction House item each time, which lagged)
 -- bumped when the advice itself changes, so a saved list from older code isn't reused (2026-12-04: after an update
 -- the old list was kept, as nothing it depends on had changed)
-local ADVICE_V = 14   -- 14: each row's best per source; 10: each set compared with the best gear you own for it; 11: and that gear per slot (bestOwned); 12: saved items keep their type; 13: random-bonus drops, quests far above you for later, caster crit and mp5
+local ADVICE_V = 17   -- 17: rings and trinkets one row per slot; 16: lists up to 14 + 1 (one per row of the table); 15: each source's list per row (sourceLists, the expanded view's one-slot view; user 2026-12-09 saw one per source from the saved older list); 14: each row's best per source; 10: each set compared with the best gear you own for it; 11: and that gear per slot (bestOwned); 12: saved items keep their type; 13: random-bonus drops, quests far above you for later, caster crit and mp5
 local function inputsKey(class, level, builds, profs)
   local at, source = PW:PriceAge()
   local parts = { "v" .. ADVICE_V, tostring(class), tostring(level), tostring(at), tostring(source) }
@@ -456,7 +517,7 @@ local function inputsKey(class, level, builds, profs)
   table.sort(ps)
   parts[#parts + 1] = table.concat(ps, ",")
   -- vendors and quests (QuestieDB installed, and each quest handed in can change what's on offer)
-  parts[#parts + 1] = (PW.World and PW.World.Available() and "w" or "-") .. (PW.World.HasVendors() and "f" or "") .. (PW.World.HasDrops() and "b" or "")
+  parts[#parts + 1] = (PW.World and PW.World.Available() and "w" or "-") .. (PW.World.HasVendors() and "f" or "") .. (PW.World.HasDrops() and "b" or "") .. (PW.World.HasQuests() and "r" or "") .. (PW.World.HasMobs() and "m" or "")
     .. tostring(PW:CharData().questsDone or 0)
   local src = PW.World.Sources()
   parts[#parts + 1] = (src.ah and "a" or "") .. (src.vendor and "v" or "") .. (src.quest and "q" or "") .. (src.drop and "d" or "")
@@ -492,6 +553,12 @@ function PW:Recompute(force)
         for _, row in ipairs(st.rows or {}) do
           for _, u in ipairs(row.ups or {}) do revive(u.d, u.key) end
           for _, u in pairs(row.bySource or {}) do revive(u.d, u.key) end
+          for _, l in pairs(row.sourceLists or {}) do for _, u in ipairs(l) do revive(u.d, u.key) end end
+          -- each source's best: the first of its list (not saved)
+          if not row.bySource and row.sourceLists then
+            row.bySource = {}
+            for k, l in pairs(row.sourceLists) do row.bySource[k] = l[1] end
+          end
           revive(row.worn)
         end
         for _, b in pairs(st.bestOwned or {}) do if type(b) == "table" then revive(b.d) end end
@@ -626,9 +693,10 @@ function PW:Recompute(force)
     local ws = { available = PW.World and PW.World.Available() or false, index = 0, level = 0, usable = 0, source = 0,
       notLoaded = 0, wearable = 0, offered = 0 }
     res.world = ws
-    if ws.available then res.worldBest = {} end
-    -- vendors and boss drops are bundled (ForeverDB): looked through with or without QuestieDB
-    local vendorsToo = (want.vendor and PW.World.HasVendors()) or (want.drop and PW.World.HasDrops())
+    -- vendors, quest rewards and boss drops are bundled (ForeverDB): looked through with or without QuestieDB
+    local vendorsToo = (want.vendor and PW.World.HasVendors()) or (want.drop and (PW.World.HasDrops() or PW.World.HasMobs()))
+      or (want.quest and PW.World.HasQuests())
+    if ws.available or vendorsToo then res.worldBest = {} end
     if (ws.available and (want.vendor or want.quest or want.drop)) or vendorsToo then
       local m = PW.World.Me(level)
       ws.race, ws.faction = m.race, m.f
@@ -673,7 +741,11 @@ function PW:Recompute(force)
                   end
                   if #c.variants == 0 then c.variants = nil end
                 end
-                if c.variants or not bare(d) then addCand(c) end
+                -- a rare's drop out in the world (ForeverDB lists every drop seen, world drops too, 2026-12-10: Thuros
+                -- Lightfingers "drops" Commoner's Sword): only its own loot, green or better with fixed stats; the white
+                -- and the random-bonus ones ("of the Bear") are world drops any mob can drop
+                local worldDrop = src.kind == "drop" and src.fdb and not src.dungeon and ((d.q or 0) < 2 or bare(d))
+                if not worldDrop and (c.variants or not bare(d)) then addCand(c) end
               end
             end
           end
@@ -739,23 +811,26 @@ function PW:Recompute(force)
         end
       end
       local rows = {}
-      for _, g in ipairs(PW.ORDER) do
+      for _, rd in ipairs(ROWS) do
+        local g = rd.g
         if g ~= "offhand" or (res.hasOffhand and not twoHandSetup) then
-          -- what an upgrade replaces: your best for the slot (rings/trinkets: the weaker of your best two)
+          -- what an upgrade replaces: your best for the slot (rings/trinkets: what your best two put in this one)
           local cur, curItem, curSlot, curWhere = 0, nil, nil, nil
           local slots = GROUP_SLOTS[g]
           if g == "weapons" then
             local b = twoHandSetup and best2 or best1
             cur, curItem, curWhere, curSlot = setup, b and b.o.d, b and b.o.where, 16
-          elseif #slots == 2 then
+          elseif rd.slot then
+            -- placed as the Upgrades tab dresses you (bestOwned): each stays in the slot it's worn in, the other
+            -- takes the free one; an empty slot has nothing to beat
             local a, b = top(g, 1), top(g, 2)
-            if b then
-              cur, curItem, curWhere = b.score, b.o.d, b.o.where
-              -- the slot to try an upgrade on: the weaker one's, or the one the better one isn't in
-              curSlot = wornSlotOf(b.o) or ((wornSlotOf(a and a.o) == slots[1]) and slots[2] or slots[1])
-            else
-              curSlot = (a and wornSlotOf(a.o) == slots[1]) and slots[2] or slots[1]
-            end
+            local sa = wornSlotOf(a and a.o)
+            local sb = wornSlotOf(b and b.o)
+            if not sa then sa = (sb == slots[1]) and slots[2] or slots[1] end
+            if b and (not sb or sb == sa) then sb = (sa == slots[1]) and slots[2] or slots[1] end
+            local here = (a and sa == rd.slot and a) or (b and sb == rd.slot and b) or nil
+            if here then cur, curItem, curWhere = here.score, here.o.d, here.o.where end
+            curSlot = rd.slot
           else
             local a = top(g, 1)
             if a then cur, curItem, curWhere = a.score, a.o.d, a.o.where end
@@ -797,7 +872,7 @@ function PW:Recompute(force)
           end
           if world then
             res.worldBest = res.worldBest or {}
-            res.worldBest[#res.worldBest + 1] = { set = set.title, group = g, name = world.d.name, gain = world.gain,
+            res.worldBest[#res.worldBest + 1] = { set = set.title, group = rd.key, name = world.d.name, gain = world.gain,
               where = PW.World.Short(world.src), req = world.d.req }
             local shown = (world == later)
             for _, k in ipairs(keep) do if k == world then shown = true end end
@@ -814,7 +889,22 @@ function PW:Recompute(force)
             local b = bySource[k]
             if not b or (u.now and not b.now) then bySource[k] = u end
           end
-          rows[#rows + 1] = { group = g, worn = curItem, where = curWhere, slot = curSlot, score = cur, ups = keep, bySource = bySource }
+          -- and each source's list, for the table's one-slot view (user 2026-12-09: "various options for each
+          -- section"): its best SOURCE_LIST you can use now (best first), then its best for later
+          local sourceLists = {}
+          for _, u in ipairs(ups) do
+            local k = u.src and u.src.kind or "ah"
+            local l = sourceLists[k] or { n = 0 }
+            sourceLists[k] = l
+            if u.now and l.n < SOURCE_LIST then l[#l + 1] = u; l.n = l.n + 1
+            elseif not u.now and not l.later then l.later = u end
+          end
+          for _, l in pairs(sourceLists) do
+            if l.later then l[#l + 1] = l.later end
+            l.n, l.later = nil, nil
+          end
+          rows[#rows + 1] = { group = rd.key, worn = curItem, where = curWhere, slot = curSlot, score = cur, ups = keep,
+            bySource = bySource, sourceLists = sourceLists }
         end
       end
       res.sets[#res.sets + 1] = { key = set.key, title = set.title, rows = rows, build = set.build, total = total, w = w,

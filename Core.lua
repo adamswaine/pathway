@@ -72,7 +72,17 @@ PW:On("ADDON_LOADED", function(name)
   PathwayDB.scans = PathwayDB.scans or {}
   -- 0.27.2: vendor prices were recorded when you opened a vendor; dropped (built for any player, user 2026-12-05)
   PathwayDB.vendorPrices = nil
+  -- reports made for Claude on the PC (/pw slotframes, /pw room, the last scan's recording, ...) go after a week: no
+  -- player needs them, and they made the saved file bigger for good (2026-12-09)
+  local now = time and time() or 0
+  for _, k in ipairs(PW.REPORT_KEYS) do
+    local r = PathwayDB[k]
+    if type(r) == "table" and now - (tonumber(r.at) or 0) > PW.REPORT_DAYS * 86400 then PathwayDB[k] = nil end
+  end
 end)
+PW.REPORT_KEYS = { "slotFrames", "roomReport", "profLayers", "profFont", "probe", "frameReport", "tabReport", "browseProbe",
+  "tabError", "scanRec" }
+PW.REPORT_DAYS = 7
 
 -- a time budget for background jobs: call the returned function often; it pauses the job until the next frame
 -- once this frame has used BUDGET_MS, so the game never stutters however much work there is
@@ -253,6 +263,23 @@ SlashCmdList.PATHWAY = function(msg)
       PathwayDB.profLayers = r
       PW:Print(("layers: page %s %d (alpha %s); %d frames over it, %d of %d frames unreadable. Saved: /reload to save for Claude."):format(
         r.page.strata, r.page.level, tostring(r.page.alpha), #r.over, r.skipped or 0, r.frames or 0))
+    end
+  elseif msg == "room" then
+    -- the expanded view's check for windows in its way (UpgradeTable.lua), for Claude on the PC
+    local r = PW.UpgradeTable and PW.UpgradeTable.RoomReport and PW.UpgradeTable.RoomReport()
+    if type(r) ~= "table" then PW:Print("room: " .. tostring(r or "no expanded view in this version")) else
+      PathwayDB.roomReport = r
+      PW:Print(("room: %d windows showing, in the way: %s. Saved: /reload to save for Claude."):format(#r.shown, tostring(r.blocker or "none")))
+    end
+  elseif msg == "slotframes" then
+    -- what's drawn on the Head slot, anywhere in the UI, and what fades with it (CharacterTab.lua), for Claude on the PC
+    local ok, r = pcall(PW.SlotFramesReport)
+    if not ok or type(r) ~= "table" then
+      PW:Print("slotframes: " .. tostring(r) .. " (saved: /reload to save for Claude)")
+      PathwayDB.slotFrames = { at = time(), error = tostring(r) }
+    else
+      PathwayDB.slotFrames = r
+      PW:Print(("slotframes: %d things on the Head slot, %d of them fade in the expanded view. Saved: /reload to save for Claude."):format(#r.on, r.fading))
     end
   elseif msg == "proffont" then
     -- the fonts, colours and letter spacing of the game's recipe page and Pathway's page (ProfessionsTab.lua)

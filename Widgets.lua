@@ -82,6 +82,55 @@ function W.money(c)
   return (c < 0 and a > 0 and "-" or "") .. s
 end
 
+-- the action icons, the same on every page (user 2026-12-09: icons, with a Key on each page saying what they are):
+-- a list (add to the AH shopping list), a diamond (a waypoint: our map pins' look), a tick on either once it's done
+W.LIST_ICON = "Interface\\Icons\\INV_Misc_Note_01"
+W.DIAMOND = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_3"
+W.TICK = "Interface\\RaidFrame\\ReadyCheck-Ready"
+W.STAR = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1"   -- (saved for later)
+-- an icon in text, and a coloured square (r, g, b from 0 to 1) for a colour's meaning
+function W.iconText(path, size) return "|T" .. path .. ":" .. (size or 14) .. ":" .. (size or 14) .. "|t" end
+function W.swatch(r, g, b)
+  return ("|TInterface\\Buttons\\WHITE8X8:12:12:0:0:8:8:0:8:0:8:%d:%d:%d|t"):format(r * 255, g * 255, b * 255)
+end
+-- the Key's lines for the three action icons, the same on every page; each page says what its list and map are for
+function W.actionKeyLines(listWhat, mapWhat)
+  return { { W.iconText(W.LIST_ICON) .. "  Add to AH list", listWhat }, { W.iconText(W.DIAMOND) .. "  Add waypoint", mapWhat },
+    { W.iconText(W.TICK) .. "  On it already", "click again to take it off" } }
+end
+-- a plain border: four lines just inside the frame it returns (its sides .t[1..4]: top, bottom, left, right, for a
+-- side left off); b:SetColor(r, g, b, a) colours them all
+local function setBorderColor(b, r, g, bl, a) for _, t in ipairs(b.t) do t:SetColorTexture(r, g, bl, a) end end
+function W.border(parent, thickness, layer)
+  local b = CreateFrame("Frame", nil, parent)
+  b.t = {}
+  for k = 1, 4 do b.t[k] = b:CreateTexture(nil, layer or "OVERLAY") end
+  local t = b.t
+  t[1]:SetPoint("TOPLEFT"); t[1]:SetPoint("TOPRIGHT"); t[1]:SetHeight(thickness)
+  t[2]:SetPoint("BOTTOMLEFT"); t[2]:SetPoint("BOTTOMRIGHT"); t[2]:SetHeight(thickness)
+  t[3]:SetPoint("TOPLEFT"); t[3]:SetPoint("BOTTOMLEFT"); t[3]:SetWidth(thickness)
+  t[4]:SetPoint("TOPRIGHT"); t[4]:SetPoint("BOTTOMRIGHT"); t[4]:SetWidth(thickness)
+  b.SetColor = setBorderColor
+  return b
+end
+-- a small "Key" button: hover it for what the page's icons and colours mean. lines: a function giving the tooltip's
+-- lines after its title, each a string or { left, right }
+function W.keyButton(parent, lines)
+  local b = W.button(parent, 46, 20, "Key")
+  if b.SetNormalFontObject then pcall(b.SetNormalFontObject, b, "GameFontNormalSmall"); pcall(b.SetHighlightFontObject, b, "GameFontHighlightSmall") end
+  b:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+    GameTooltip:SetText("Key")
+    for _, l in ipairs(lines() or {}) do
+      if type(l) == "table" then GameTooltip:AddDoubleLine(l[1], l[2], 1, 1, 1, .85, .85, .85)
+      else GameTooltip:AddLine(l, .85, .85, .85, true) end
+    end
+    GameTooltip:Show()
+  end)
+  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  return b
+end
+
 function W.qualityHex(q)
   local c = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q or 1]
   if c and c.hex then return c.hex end
@@ -94,11 +143,11 @@ function W.shortNum(x) return (("%.2f"):format(x):gsub("0+$", ""):gsub("%.$", ""
 
 -- equipment slots: the advice group each belongs to, and its name
 W.SLOT_GROUP = { [1] = "head", [2] = "neck", [3] = "shoulder", [15] = "back", [5] = "chest", [9] = "wrist",
-  [10] = "hands", [6] = "waist", [7] = "legs", [8] = "feet", [11] = "ring", [12] = "ring", [13] = "trinket",
-  [14] = "trinket", [16] = "weapons", [17] = "offhand", [18] = "ranged" }
+  [10] = "hands", [6] = "waist", [7] = "legs", [8] = "feet", [11] = "ring1", [12] = "ring2", [13] = "trinket1",
+  [14] = "trinket2", [16] = "weapons", [17] = "offhand", [18] = "ranged" }
 W.SLOT_LABEL = { [1] = "Head", [2] = "Neck", [3] = "Shoulders", [15] = "Back", [5] = "Chest", [4] = "Shirt",
-  [19] = "Tabard", [9] = "Wrists", [10] = "Hands", [6] = "Waist", [7] = "Legs", [8] = "Feet", [11] = "Ring",
-  [12] = "Ring", [13] = "Trinket", [14] = "Trinket", [16] = "Main hand", [17] = "Off hand", [18] = "Ranged" }
+  [19] = "Tabard", [9] = "Wrists", [10] = "Hands", [6] = "Waist", [7] = "Legs", [8] = "Feet", [11] = "Ring 1",
+  [12] = "Ring 2", [13] = "Trinket 1", [14] = "Trinket 2", [16] = "Main hand", [17] = "Off hand", [18] = "Ranged" }
 
 -- a build's advice row for an equipment slot
 function W.rowFor(set, slot)
@@ -139,6 +188,13 @@ W.ICON_PATH = I
 -- (2026-12-04, user: the +points numbers meant nothing to a general player)
 W.TIERS = { { min = 5, n = 3, label = "Big upgrade", short = "Big" }, { min = 2, n = 2, label = "Good upgrade", short = "Good" },
   { min = -math.huge, n = 1, label = "Small upgrade", short = "Small" } }
+-- an upgrade's size as a number (user 2026-12-09: "+%" beside the panel's buttons and on the expanded view's items):
+-- how much better your whole gear gets for the build, the "+N% gear" in its tooltip; green when you can have it now
+function W.pctText(u, ok)
+  local p = u and u.pct or 0
+  local s = p >= 10 and tostring(math.floor(p + 0.5)) or string.format("%.1f", p)
+  return (ok and W.GREEN or W.WARN) .. "+" .. s .. "%|r"
+end
 function W.tier(u)
   local pct = u and u.pct or 0
   for _, t in ipairs(W.TIERS) do if pct >= t.min then return t end end
@@ -375,6 +431,15 @@ function W.selectTab(b, selected)
   b.selected = selected
   if b.pwTmpl and PanelTemplates_SelectTab and PanelTemplates_DeselectTab then
     pcall(selected and PanelTemplates_SelectTab or PanelTemplates_DeselectTab, b)
+    -- and by hand (user 2026-12-09: a build tab stayed looking picked, and couldn't be clicked, after Saved was): the
+    -- picked look's pieces (Active on top tabs, Disabled on bottom ones) shown or hidden, the plain ones the other
+    -- way, and a tab not picked always clickable
+    for _, side in ipairs({ "Left", "Middle", "Right" }) do
+      local plain = W.tbl(b[side])
+      local on = W.tbl(b[side .. "Active"]) or W.tbl(b[side .. "Disabled"])
+      if plain and on and plain.SetShown and on.SetShown then plain:SetShown(not selected); on:SetShown(selected and true or false) end
+    end
+    if not selected and b.Enable then b:Enable() end
   else
     -- plain buttons: the chosen one is shown pressed (disabled), as the game's own option buttons do
     b:SetEnabled(not selected)

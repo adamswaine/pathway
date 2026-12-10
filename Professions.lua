@@ -236,7 +236,7 @@ function PW.PatternQuest(e, side)
         classic = q[10] or nil }
       -- what it asks: items to hand in, a reputation, a quest to complete first (PW.QUEST_REQ; user 2026-12-06)
       local rq = PW.QUEST_REQ and PW.QUEST_REQ[id]
-      if rq then out.items, out.rep, out.prev = rq.items, rq.rep, rq.prev end
+      if rq then out.items, out.rep, out.prev, out.skill = rq.items, rq.rep, rq.prev, rq.skill end
       if not out.map then
         -- the giver not seen in Forever yet: QuestieDB's, if it's installed
         local g = PW.World and PW.World.QuestGiver and PW.World.QuestGiver(id)
@@ -575,7 +575,10 @@ for _, cc in ipairs(PW.COOLDOWN_CRAFTS) do if cc.spell then ON_COOLDOWN[cc.spell
 --   "level"  you can't pick it up yet (its required level, or its own level where that isn't known)
 --   "prev"   a quest to complete first that you haven't and couldn't do yet either (ForeverDB's chain, Classic data;
 --            the game says if you've done it)
---   "rep"    it needs a reputation (Wowhead Forever; the standing isn't known, so not counted on)
+--   "rep"    it needs a reputation you haven't (ForeverDB's faction and standing; a faction you haven't met counts as
+--            Neutral at best; with no standing given, not counted on)
+--   "skill"  it needs more skill in a profession than you have (ForeverDB, Classic data until seen in Forever: Nat
+--            Pagle's Angler Extreme needs Fishing 225, as the user found in game)
 --   "high"   you could pick it up, but it's above your level: not one to send you on to save a little (routes only)
 --   "zone"   its giver is in a zone well above your level (PW.TooHigh; routes only)
 function PW.QuestBlock(q, forRoute)
@@ -594,7 +597,20 @@ function PW.QuestBlock(q, forRoute)
       if (pneed and lvl < pneed) or (forRoute and pq[2] and pq[2] > lvl) then return "prev" end
     end
   end
-  if q.rep then return "rep" end
+  if q.rep then
+    local need = q.rep[2]
+    if not need then return "rep" end
+    local st = PW.Standing(q.rep[1], q.rep[4])
+    if (st or 0) < need and not (st == nil and need <= 4) then return "rep" end
+  end
+  if q.skill and q.skill[2] then
+    local want = tostring(q.skill[1]):lower():gsub("[^%a]", "")
+    local have
+    for _, p in ipairs(PW:MyProfessions()) do
+      if tostring(p.name):lower():gsub("[^%a]", "") == want then have = p.rank end
+    end
+    if (have or 0) < q.skill[2] then return "skill" end
+  end
   if forRoute and q.level and q.level > lvl then return "high" end
   if forRoute and PW.TooHigh(q.map) then return "zone" end
   return nil
@@ -626,7 +642,12 @@ local function readStandings()
     end
   end
 end
-function PW.Standing(faction)
+-- by the faction's ID when it's known (any language; ForeverDB, 2026-12-10), else by its English name
+function PW.Standing(faction, id)
+  if id and PW.World and PW.World.standing then
+    local st = PW.World.standing(id)
+    if st then return st end
+  end
   if not standings then readStandings() end
   return standings[faction]
 end
@@ -634,7 +655,7 @@ PW:On("UPDATE_FACTION", function() standings = nil end)
 -- a pattern needing a standing you haven't (user 2026-12-06: Heavy Timbermaw Belt, Honored with Timbermaw Hold)
 local function needsRep(r)
   local q = PW.PATTERN_REQ and PW.PATTERN_REQ[r.spell]
-  return q ~= nil and q.rep ~= nil and (PW.Standing(q.rep[1]) or 0) < q.rep[2]
+  return q ~= nil and q.rep ~= nil and (PW.Standing(q.rep[1], q.rep[4]) or 0) < q.rep[2]
 end
 PW.NeedsRep = needsRep
 

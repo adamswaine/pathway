@@ -74,7 +74,6 @@ local function itemIcon(id) return call(C_Item and C_Item.GetItemIconByID or Get
 -- (Route, Shopping list, ...). TOP_Y: where the boxes start, below the portrait (which sits over the page's top-left
 -- corner: 2026-12-04 screenshot, it covered the title).
 local PAD, PROF_W, TITLE_X, TOP_Y, FOOT_H, LINE_H, HEAD_H, MAX_LINES, MAX_BOXES = 12, 170, 76, -66, 10, 26, 36, 40, 4
-local SHOP_ICON = "Interface\\GossipFrame\\VendorGossipIcon"   -- (the Shopping list's add button: a bag of coins)
 local INFO_ICON = "Interface\\FriendsFrame\\InformationIcon"
 local LIST_X = PAD + PROF_W + 10
 local LIST_BASE_W = 673 - 8 - LIST_X - PAD   -- the list's width on a 673-wide page (the game's own profession page)
@@ -153,7 +152,14 @@ local function buildPage(pf)
   -- your gold, top right, always in view (user 2026-12-06: the shopping list scrolls, so its Total row can be out of
   -- sight); kept up to date by PLAYER_MONEY
   goldFs = text(page, ROW_FONT, "RIGHT"); goldFs:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD - 4, -14)
-  profHead = text(page, "GameFontHighlight"); profHead:SetPoint("LEFT", title, "RIGHT", 14, -1); profHead:SetPoint("RIGHT", goldFs, "LEFT", -12, 0)
+  -- the Key (user 2026-12-09): what the row icons mean, left of your gold
+  page.key = Widgets.keyButton(page, function()
+    local out = Widgets.actionKeyLines("into the profession's folder", "the trainer, vendor or quest giver")
+    out[#out + 1] = GREY .. "Each icon's own tooltip says exactly what it adds.|r"
+    return out
+  end)
+  page.key:SetPoint("RIGHT", goldFs, "LEFT", -12, 0)
+  profHead = text(page, "GameFontHighlight"); profHead:SetPoint("LEFT", title, "RIGHT", 14, -1); profHead:SetPoint("RIGHT", page.key, "LEFT", -12, 0)
   -- how the route is picked: one Route mode button and its menu, each mode explained in its tooltip (user 2026-12-06:
   -- was three checkboxes, Simple route / On a budget / Within my gold). Changing it re-plans the route you're on; each
   -- mode keeps its own saved route (PW.RouteKey).
@@ -500,14 +506,17 @@ function setLines(list)
   local IBW = 30
   local function cwOf(e) return e.shop and CWS or e.wide and CWM or CW end
   local function colsW(e) local c, t = cwOf(e), 0 for k = 1, #c do t = t + c[k] end return t end
+  local function iconBtn(e) return e.button and (e.shop or e.button.icon) and true or false end
+  -- (a row's button slot: the same width for every row of a box, icon or not, so the columns line up under their
+  -- heads; an icon sits at the right of the slot a text button would fill)
   local function slotW(e) return e.shop and IBW or BW end
   -- each row's height in lines: two when its text won't fit on one
   for _, g in ipairs(groups) do
     for _, e in ipairs(g.rows) do
       if e.note then
-        e.span = fitsOne(e.note, listW - 20 - 32 - (e.button and BW or 0), "GameFontHighlightSmall") and 1 or 2
+        e.span = fitsOne(e.note, listW - 20 - 32 - (e.button and slotW(e) or 0), "GameFontHighlightSmall") and 1 or 2
       else
-        local tw = listW - 20 - 28 - (e.indent or 0) - (e.cols and colsW(e) or ((e.costCol or (e.right and e.right ~= "")) and RW or 6))
+        local tw = listW - 20 - 28 - (e.indent or 0) - (e.cols and colsW(e) or ((e.costCol or (e.right and e.right ~= "") or e.right2) and RW or 6))
           - ((e.button or e.cols or e.costCol) and slotW(e) or 0)
         e.span = (fitsOne(e.left, tw, ROW_FONT) and fitsOne(e.sub, tw, SUB_FONT)) and 1 or 2
       end
@@ -621,13 +630,13 @@ function setLines(list)
           else
             l.treeV:Hide(); l.treeH:Hide()
           end
-          local rightW = (e.cols and colsW(e) or ((e.costCol or (e.right and e.right ~= "")) and RW or 6))
+          local rightW = (e.cols and colsW(e) or ((e.costCol or (e.right and e.right ~= "") or e.right2) and RW or 6))
             + ((e.button or e.cols or e.costCol) and slotW(e) or 0)
           l.right:SetWidth(RW - 4)
           l.left:ClearAllPoints(); l.sub:ClearAllPoints()
           if e.note then
             l.left:SetPoint("TOPLEFT", 30, two and -4 or -6)
-            l.left:SetPoint("BOTTOMRIGHT", l, "BOTTOMRIGHT", -6 - (e.button and BW or 0), two and 4 or 6)   -- (a button: beside it)
+            l.left:SetPoint("BOTTOMRIGHT", l, "BOTTOMRIGHT", -6 - (e.button and slotW(e) or 0), two and 4 or 6)   -- (a button: beside it)
             wrapText(l.left, "|cffffe7a0" .. e.note .. "|r", "GameFontHighlightSmall", true)
             wrapText(l.sub, "", SUB_FONT, false)
           elseif two then
@@ -647,19 +656,23 @@ function setLines(list)
           end
           -- a button at the row's end (Add waypoint, Add to list)
           -- the Shopping list's small shopping icon in place of Add to AH List (user 2026-12-08): a tick once added
-          if e.button and e.shop then
+          local isIcon = iconBtn(e)
+          if isIcon then
             if not l.ibtn then
               l.ibtn = CreateFrame("Button", nil, l)
               l.ibtn:SetSize(22, 22)
-              l.ibtn.tex = l.ibtn:CreateTexture(nil, "ARTWORK"); l.ibtn.tex:SetAllPoints(); l.ibtn.tex:SetTexture(SHOP_ICON)
+              l.ibtn.tex = l.ibtn:CreateTexture(nil, "ARTWORK"); l.ibtn.tex:SetAllPoints(); l.ibtn.tex:SetTexture(Widgets.LIST_ICON)
               l.ibtn.tick = l.ibtn:CreateTexture(nil, "OVERLAY"); l.ibtn.tick:SetSize(16, 16)
-              l.ibtn.tick:SetPoint("BOTTOMRIGHT", l.ibtn, "BOTTOMRIGHT", 5, -5); l.ibtn.tick:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+              l.ibtn.tick:SetPoint("BOTTOMRIGHT", l.ibtn, "BOTTOMRIGHT", 5, -5); l.ibtn.tick:SetTexture(Widgets.TICK)
               if l.ibtn.SetHighlightTexture then l.ibtn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD") end
               l.ibtn:SetScript("OnClick", function(self) if self.act then self.act(self) end end)
               l.ibtn:SetScript("OnEnter", function(self) if self.tipLines then showTip(self, self.tipLines) end end)
               l.ibtn:SetScript("OnLeave", hideTip)
             end
-            l.ibtn:ClearAllPoints(); l.ibtn:SetPoint("RIGHT", l, "RIGHT", -4, 0)
+            -- (a row with money outside the shopping list: the icon left of the money, as the text button was)
+            local iMoney = not e.shop and not e.cols and not e.costCol and ((e.right and e.right ~= "") or e.right2)
+            l.ibtn:ClearAllPoints(); l.ibtn:SetPoint("RIGHT", l, "RIGHT", iMoney and -(RW + 6) or -4, 0)
+            l.ibtn.tex:SetTexture(e.button.icon or Widgets.LIST_ICON)
             l.ibtn.act = e.button.onClick; l.ibtn.tipLines = e.button.tip; l.ibtn.label = e.button.text
             l.ibtn.tick:SetShown(e.button.on == true)
             if l.ibtn.SetFrameLevel then l.ibtn:SetFrameLevel((l.GetFrameLevel and l:GetFrameLevel() or 0) + 2) end
@@ -667,7 +680,7 @@ function setLines(list)
           elseif l.ibtn then
             l.ibtn:Hide()
           end
-          if e.button and not e.shop then
+          if e.button and not isIcon then
             if not l.btn then
               l.btn = button(l, 112, e.button.text)
               l.btn:SetScript("OnClick", function(self) if self.act then self.act(self) end end)   -- (the button: a menu opens under it)
@@ -692,8 +705,8 @@ function setLines(list)
             l.btn:Show()
           end
           -- the right column: one line, or two (right over right2)
-          local rAnchor, rPoint, rX = l, "RIGHT", e.costCol and -(BW + 6) or -4
-          if (not e.button or e.shop) and l.btn then l.btn:Hide() end
+          local rAnchor, rPoint, rX = l, "RIGHT", e.costCol and -(slotW(e) + 6) or -4
+          if (not e.button or isIcon) and l.btn then l.btn:Hide() end
           local lift = e.right2 and 7 or 0
           l.right:ClearAllPoints(); l.right:SetPoint("RIGHT", rAnchor, rPoint, rX, lift)
           setFit(l.right, (not e.cols) and e.right or "")
@@ -784,7 +797,8 @@ end
 -- "Add waypoint" / "Waypoint Added" for a place to go (a pattern's vendor, a trainer): marks it on your map, or takes it off
 local function waypointButton(pinKey, src, name, icon, id, what, label)
   local onMap = PW.Pins.Has(pinKey)
-  return { text = onMap and "Waypoint Added" or (label or "Add waypoint"),
+  -- (an icon: the diamond, a tick on it once it's on your map; user 2026-12-09, the Key says what it is)
+  return { text = onMap and "Waypoint Added" or (label or "Add waypoint"), icon = Widgets.DIAMOND, on = onMap,
     onClick = function()
       if PW.Pins.Has(pinKey) then PW.Pins.Remove(pinKey)
       else PW.Pins.Mark({ key = pinKey, id = id, src = src, d = { name = name, icon = icon } }) end
@@ -808,7 +822,7 @@ local usedFDB   -- set while painting when a ForeverDB price is shown: the page 
 local function patternShopButton(item, profName, price)
   local nm = PW.itemName(item)
   local on = PW.Shop.Has(tostring(item), profName)
-  return { text = on and "Pattern on AH List" or "Add Pattern to AH List", on = on,
+  return { text = on and "Pattern on AH List" or "Add Pattern to AH List", on = on, icon = Widgets.LIST_ICON,
     onClick = function()
       if PW.Shop.Has(tostring(item), profName) then PW.Shop.Remove(tostring(item), profName)
       else PW.Shop.Add({ key = tostring(item), id = item, name = nm, need = 1, kind = "mat", price = price, folder = profName }) end
@@ -844,7 +858,13 @@ local function patternRow(profName, recipeName, product, fallback, spell)
     for _, it in ipairs(q.items or {}) do hand[#hand + 1] = (it[2] > 1 and (it[2] .. " ") or "") .. it[1] end
     local asks = {}
     if #hand > 0 then asks[#asks + 1] = "Hand in: " .. table.concat(hand, ", ") .. "." end
-    if q.rep then asks[#asks + 1] = "Needs reputation with " .. q.rep .. "." end
+    if q.rep then
+      local rep = type(q.rep) == "table" and q.rep or { q.rep }
+      asks[#asks + 1] = "Needs " .. (rep[3] and (rep[3] .. " with ") or "reputation with ") .. tostring(rep[1]) .. "."
+    end
+    if q.skill then
+      asks[#asks + 1] = "Needs " .. tostring(q.skill[1]):gsub("^%l", string.upper) .. " " .. q.skill[2] .. " " .. PW.CLASSIC_ICON
+    end
     if q.prev then
       local done = call(C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted, q.prev[1])
       asks[#asks + 1] = (done and "Done first: " or "Complete first: ") .. q.prev[2] .. " " .. PW.CLASSIC_ICON

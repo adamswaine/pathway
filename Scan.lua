@@ -162,7 +162,8 @@ local function finishScan(out)
   -- a scan far smaller than the last one is a list that wasn't complete: the last scan stays (2026-12-05: 1,024 rows
   -- replaced ~407,000)
   -- the recorder's timeline (above), packed small
-  if out.rec then
+  -- saved only when asked for (/pw scanrec, or PathwayDB.recordScans): 133 KB a scan that no player needs (2026-12-09)
+  if out.rec and (out.full or db.recordScans) then
     local parts = {}
     for id, ri in pairs(out.rec.items) do
       parts[#parts + 1] = table.concat({ id, ri[1], ri[2] or "", ri[3] or "", ri[4] or "", ri[5], ri[6] }, ",")
@@ -185,6 +186,7 @@ local function finishScan(out)
   PW.ScanLog("saved", { rows = out.rows, priced = n, perf = perf })
   PW:Print(("Scan done: %d auctions, %d items priced, %d gear versions%s."):format(out.rows, n, g,
     out.missed > 0 and (" (" .. out.missed .. " listings still had no details)") or ""))
+  if PW.Saved then PW.Saved.AfterScan(out.gear) end   -- (saved items: last seen, and a line for one that's back)
   PW:Changed()
   if PW.Recompute then PW:Recompute() end
 end

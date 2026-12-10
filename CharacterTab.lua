@@ -169,7 +169,9 @@ local function itemButton(parent, size)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     -- compared with your best owned item for this build (bags/bank): the game's own comparison would show what's
     -- worn (user 2026-12-05: a fishing rod), so it's turned off and that item shown beside it instead
-    if self.cmpLink then
+    -- noCompare (the all-slots table, user 2026-12-09: no comparison there): the game's comparison is off, though
+    -- your best from the bags or bank (cmpLink) still shows beside it
+    if self.cmpLink or self.noCompare then
       self.cmpSet, self.cmp = true, GameTooltip.supportsItemComparison
       GameTooltip.supportsItemComparison = false
     end
@@ -496,6 +498,7 @@ end
 
 function PW:TryOn(slot, u)
   PW.preview[slot] = u and { d = u.d, price = u.price, key = u.key, src = u.src } or nil
+  if u then PW.lastTryOn, PW.panelPick = slot, slot end   -- (the expanded view's panel shows it in detail)
   redress()
   refreshDelta()
   PW:PaintCharacterTab()
@@ -536,7 +539,9 @@ PW.SetOwnedShow = setOwnedShow
 -- window). Kept on screen: on a short screen it overlaps the window's bottom edge rather than going off it.
 -- LEFT_NUDGE: Forever's Character window draws its left edge a little outside the frame, so ours starts that much
 -- further left to line up (2026-12-04 screenshot: ours sat ~5 units inside on the left, the right side matched)
-local PANE_H, LEFT_NUDGE = 262, -5
+-- (287: was 262, plus a second row of slot buttons, user 2026-12-09; the expanded view is anchored to its bottom,
+-- so it grows with it)
+local PANE_H, LEFT_NUDGE = 287, -5
 local function placePane()
   if not pane then return end
   pane:ClearAllPoints()
@@ -578,21 +583,22 @@ local function buildPane()
 
   -- top row: the builds on the left, Take off all and Settings on the right
   -- the game's own buttons (2026-12-04: the classic Blizzard look)
-  settingsBtn = PW.W.button(pane, 90, 22, "Settings")
-  settingsBtn:SetPoint("TOPRIGHT", -12, -30)
+  -- Settings and Expand in the title bar, right edge (user 2026-12-09); placed by dockTop
+  settingsBtn = PW.W.button(pane, 80, 20, "Settings")
+  settingsBtn:SetPoint("TOPRIGHT", -8, -2)
   settingsBtn:SetScript("OnClick", function() PW:Toggle(1) end)
   tip(settingsBtn, "Choose your builds", "Spec and what you'll use it for (questing, dungeons, AoE farming, raiding).")
   -- every slot at once, beside the Character window (user 2026-12-09, option B of 2026-12-07)
   -- (user 2026-12-09: says "Expand"; "Collapse" while it's open). Only when UpgradeTable.lua is loaded: the GitHub
   -- main branch leaves it out until it's finished (spec/DEV.md, test and main branches)
   if PW.UpgradeTable then
-    pane.allBtn = PW.W.button(pane, 80, 22, "Expand")
+    pane.allBtn = PW.W.button(pane, 80, 20, "Expand")
     pane.allBtn:SetPoint("RIGHT", settingsBtn, "LEFT", -4, 0)
     pane.allBtn:SetScript("OnClick", function() PW.UpgradeTable.Toggle() end)
     tip(pane.allBtn, "Every slot at once", "A table beside the Character window: each slot's best upgrade from the Auction House, vendors, quests and drops.")
   end
   resetBtn = PW.W.button(pane, 100, 22, "Take off all")
-  resetBtn:SetPoint("RIGHT", pane.allBtn or settingsBtn, "LEFT", -4, 0)
+  resetBtn:SetPoint("TOPRIGHT", -12, -30)
   -- everything being tried on, onto the shopping list
   pane.listAll = PW.W.button(pane, 110, 22, "List tried-on")
   pane.listAll:SetPoint("RIGHT", resetBtn, "LEFT", -4, 0)
@@ -615,7 +621,7 @@ local function buildPane()
   -- buttons with "> ... <" round the chosen one)
   for i = 1, 4 do
     local b = PW.W.tab(pane, "")
-    b:SetScript("OnClick", function() PW.setIndex = i; PW:PaintCharacterTab() end)
+    b:SetScript("OnClick", function() PW.setIndex = i; PW.panelView = nil; PW:PaintCharacterTab() end)
     b:SetScript("OnEnter", function(self)
       if not self.set then return end
       GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:SetText(self.set.title)
@@ -625,6 +631,29 @@ local function buildPane()
     end)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
     buildBtns[i] = b
+  end
+  -- the Saved tab, after the builds (user 2026-12-09): what you starred, with how each stands now
+  pane.savedTab = PW.W.tab(pane, "Saved")
+  pane.savedTab:SetScript("OnClick", function() PW.panelView = "saved"; PW:PaintCharacterTab() end)
+  pane.savedTab:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:SetText("Saved for later")
+    GameTooltip:AddLine("Upgrades you've starred, kept with their price and where they're from, even after they sell on the Auction House.", .9, .9, .9, true)
+    GameTooltip:AddLine("Each shows how it stands now: still an upgrade, gone from the Auction House (with the last price seen), or bettered by your gear. After a scan, chat says when one is back.", .9, .9, .9, true)
+    GameTooltip:AddLine("Hover any upgrade and click the star on its icon to save it.", .7, .7, .7, true)
+    GameTooltip:Show()
+  end)
+  pane.savedTab:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  -- the Preview tab, beside Saved (user 2026-12-09): what you're trying on, as the expanded view's panel shows it
+  if PW.UpgradeTable then
+    pane.previewTab = PW.W.tab(pane, "Preview")
+    pane.previewTab:SetScript("OnClick", function() PW.panelView = "preview"; PW:PaintCharacterTab() end)
+    pane.previewTab:SetScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:SetText("Preview")
+      GameTooltip:AddLine("What you're trying on: how much better it all makes your gear, what it costs of your gold, each item in detail, and the items by where they come from, with buttons to list or map them all.", .9, .9, .9, true)
+      GameTooltip:AddLine("Click an upgrade to try it on; the \"-\" by an item takes it off.", .7, .7, .7, true)
+      GameTooltip:Show()
+    end)
+    pane.previewTab:SetScript("OnLeave", function() GameTooltip:Hide() end)
   end
   -- the slot strip (an icon per slot with an upgrade), the chosen slot's name and what you wear there, then its
   -- options in two columns of three
@@ -639,13 +668,18 @@ local function buildPane()
     -- the best one for a later level
     local col, row = math.floor((i - 1) / 3), (i - 1) % 3
     r.col, r.line = col, row
-    r:SetPoint("TOPLEFT", pane, "TOPLEFT", 12, -86 - row * 49)
-    r:SetPoint("RIGHT", pane, "CENTER", -3, 0)
-    if col == 1 then
+    -- placed by placeOptRows (they move down when the slot buttons take two rows)
+    r.place = function(down)
       r:ClearAllPoints()
-      r:SetPoint("TOPLEFT", pane, "TOP", 3, -86 - row * 49)
-      r:SetPoint("RIGHT", pane, "RIGHT", -12, 0)
+      if col == 1 then
+        r:SetPoint("TOPLEFT", pane, "TOP", 3, -86 - down - row * 49)
+        r:SetPoint("RIGHT", pane, "RIGHT", -12, 0)
+      else
+        r:SetPoint("TOPLEFT", pane, "TOPLEFT", 12, -86 - down - row * 49)
+        r:SetPoint("RIGHT", pane, "CENTER", -3, 0)
+      end
     end
+    r.place(0)
     r.bg = r:CreateTexture(nil, "BACKGROUND"); r.bg:SetAllPoints(); r.bg:SetColorTexture(1, 1, 1, 0.04)
     r.icon = itemButton(r, 34); r.icon:SetPoint("LEFT", 5, 0)
     -- the rank on the icon's corner; "Lvl N" across its foot for the later-level one
@@ -725,8 +759,13 @@ local function buildPane()
     -- the name across the top up to the arrows; the price under it, left of the button
     r.name = text(r, "GameFontHighlightSmall"); r.name:SetPoint("TOPLEFT", 46, -7); r.name:SetPoint("RIGHT", r.arrows, "LEFT", -6, 0)
     r.price = text(r, "GameFontHighlightSmall"); r.price:SetPoint("BOTTOMLEFT", 46, 8); r.price:SetPoint("RIGHT", r.list, "LEFT", -6, 0)
+    -- Saved for later: a star on the icon's top right (the rank is on its top left)
+    r.star = PW.Saved.Star(r, r.icon, "TOPRIGHT", 5, 5, function() return r.u, r.slot, r.set end, { r, r.icon })
     optRows[i] = r
   end
+  pane.savedList = PW.Saved.ListFrame(pane)
+  pane.savedList:SetPoint("TOPLEFT", pane, "TOPLEFT", 12, -60); pane.savedList:SetPoint("BOTTOMRIGHT", pane, "BOTTOMRIGHT", -12, 28)
+  pane.savedList:Hide()
   -- how fresh the prices are, bottom right (hover: when and from which scan, and when to scan again)
   pane.fresh = CreateFrame("Frame", nil, pane)
   pane.fresh:SetSize(200, 16); pane.fresh:SetPoint("BOTTOMRIGHT", -14, 8)
@@ -780,18 +819,67 @@ end
 
 -- the build buttons side by side, in the room left of the buttons showing on the right (Settings, and while trying
 -- on, Take off all and List tried-on: 2026-12-04, the tabs ran under List tried-on), sharing the room left of Take off all / Settings
+-- where the build tabs and the buttons on the right sit: the panel, or the expanded view's top bar while it's open
+-- (user 2026-12-09: "the tabs for different builds, the settings and the collapse button ... on the main expanded
+-- window on the top bar"). The same buttons move, so they work the same in both.
+local topHost
+local function dockTop(host)
+  if not host or host == topHost then return end
+  topHost = host
+  -- above the window's own art: its border and title bar are frames over its children (user 2026-12-09: Settings
+  -- and Expand sat behind the title bar, barely visible)
+  local lvl = (host.GetFrameLevel and host:GetFrameLevel() or 1) + 3
+  for _, k in ipairs({ "NineSlice", "TitleContainer", "TitleBar", "Border" }) do
+    local f = tbl(host[k])
+    if f and f.GetFrameLevel then lvl = math.max(lvl, (f:GetFrameLevel() or 0) + 3) end
+  end
+  for _, b in ipairs({ settingsBtn, pane.allBtn, resetBtn, pane.listAll, pane.savedTab, pane.previewTab or false, unpack(buildBtns) }) do
+    if b then
+      b:SetParent(host)
+      -- (on the expanded view's layer, under other windows, or back on the panel's)
+      if b.SetFrameStrata and host.GetFrameStrata then b:SetFrameStrata(host:GetFrameStrata()) end
+      if b.SetFrameLevel then b:SetFrameLevel(lvl) end
+    end
+  end
+  -- Settings and Expand/Collapse in the title bar's right end (left of the expanded view's close button); Take off
+  -- all on the tab row's right
+  settingsBtn:ClearAllPoints(); settingsBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", host == pane and -8 or -30, -2)
+  if pane.allBtn then pane.allBtn:ClearAllPoints(); pane.allBtn:SetPoint("RIGHT", settingsBtn, "LEFT", -4, 0) end
+end
+PW.CT.TopHost = function() return topHost or pane end   -- (for tests)
+
+local BUILD_TAB_W, SAVED_TAB_W = 92, 80
 local function layoutBuildButtons(n)
-  local w = (pane.GetWidth and pane:GetWidth() or 640)
+  local host = topHost or pane
+  local w = (host.GetWidth and host:GetWidth() or 640)
   if w < 300 then w = 640 end
-  local right = 0
-  for _, b in ipairs({ settingsBtn, pane.allBtn, resetBtn, pane.listAll }) do
+  -- Saved on its own at the right end, small; Take off all and List tried-on just left of it
+  local st = pane.savedTab
+  local y = function(b) return b.pwTmpl and -24 or -30 end
+  st:ClearAllPoints(); st:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, y(st))
+  PW.W.setTabText(st, st.pwLabel or st:GetText(), SAVED_TAB_W)
+  local right = SAVED_TAB_W + 8
+  local pt = pane.previewTab
+  -- (not while expanded: the panel at the bottom left is the preview there, user 2026-12-09)
+  if pt then pt:SetShown(PathwayDB.tableOpen ~= true) end
+  if pt and pt:IsShown() then
+    pt:ClearAllPoints(); pt:SetPoint("TOPRIGHT", st, "TOPLEFT", -4, 0)
+    PW.W.setTabText(pt, pt.pwLabel or "Preview", SAVED_TAB_W)
+    right = right + SAVED_TAB_W + 4
+  end
+  resetBtn:ClearAllPoints(); resetBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12 - right, -30)
+  for _, b in ipairs({ resetBtn, pane.listAll }) do
     if b and b:IsShown() then right = right + (b:GetWidth() or 0) + 4 end
   end
-  local each = math.min(180, math.floor((w - 24 - right - 8 - (n - 1) * 4) / math.max(n, 1)))
-  for i, b in ipairs(buildBtns) do
-    b:ClearAllPoints()
-    b:SetPoint("TOPLEFT", pane, "TOPLEFT", 12 + (i - 1) * (each + 4), b.pwTmpl and -24 or -30)
-    PW.W.setTabText(b, b.pwLabel or b:GetText(), each)
+  -- the builds: one small size for all (user 2026-12-09), smaller only if they wouldn't fit
+  local each = math.min(BUILD_TAB_W, math.floor((w - 24 - right - 8 - (n - 1) * 4) / math.max(n, 1)))
+  for i = 1, n do
+    local b = buildBtns[i]
+    if b then
+      b:ClearAllPoints()
+      b:SetPoint("TOPLEFT", host, "TOPLEFT", 12 + (i - 1) * (each + 4), y(b))
+      PW.W.setTabText(b, b.pwLabel or b:GetText(), each)
+    end
   end
 end
 
@@ -861,6 +949,211 @@ local function buildCover(slot, slotButton)
   c:Hide()
   covers[slot] = c
 end
+
+-- In the expanded view the slots round the model step aside (user 2026-12-09: they repeat the table's Your best
+-- column and don't pick slots there): they fade out in a quarter of a second, sliding a little outwards, and stop
+-- taking the mouse; collapsing (or leaving the tab) fades them back. Only alpha and the mouse change, and the slide
+-- is drawn by an animation (it doesn't move the buttons), so it's safe in combat; the slide is left out in combat.
+local FADE_TIME, FADE_SLIDE = 0.25, 14
+local EXTRA_SLOTS = { "CharacterShirtSlot", "CharacterTabardSlot", "CharacterAmmoSlot" }
+local SLIDE_DIR = { [1] = -1, [2] = -1, [3] = -1, [15] = -1, [5] = -1, [9] = -1, CharacterShirtSlot = -1, CharacterTabardSlot = -1,
+  [10] = 1, [6] = 1, [7] = 1, [8] = 1, [11] = 1, [12] = 1, [13] = 1, [14] = 1 }   -- (the rest, the weapons: down)
+local fader, slotsFaded
+-- what fades: each slot button, our cover on it, and anything else drawn on the slot (user 2026-12-09 screenshot: the
+-- slots' frames and our arrows stayed; Forever draws its own slot frame beside the button): a frame or texture of the
+-- slot's parent or grandparent whose middle is on the slot's and that is about its size
+local function onSlot(r, cx, cy, w)
+  if not (r and r.GetCenter and r.GetWidth) then return false end
+  local x, y = r:GetCenter()
+  local rw = r:GetWidth()
+  if not (x and y and rw and rw > 0) then return false end
+  return math.abs(x - cx) <= 6 and math.abs(y - cy) <= 6 and rw <= w * 2 and rw >= w * 0.6
+end
+-- everything drawn in the Character window, frames and textures (not inside the slot buttons, ours or the model):
+-- where Forever's own slot frames are found (user 2026-12-09: not beside the buttons, so the whole window is looked at)
+local function drawnInWindow(skip)
+  local out = {}
+  local function walk(f, depth)
+    if depth > 8 or skip[f] then return end
+    for _, r in ipairs(f.GetRegions and { f:GetRegions() } or {}) do out[#out + 1] = r end
+    for _, c in ipairs(f.GetChildren and { f:GetChildren() } or {}) do
+      if not skip[c] then out[#out + 1] = c; walk(c, depth + 1) end
+    end
+  end
+  local cf = G("CharacterFrame")
+  if cf then walk(cf, 1) end
+  return out
+end
+local function fadeButtons()
+  local out, seen = {}, {}
+  -- key: the slot it's on (which way it slides); mouse: whether it takes the mouse; slide: drawn moving (not the
+  -- cover, which moves with its button)
+  local function add(b, key, mouse, slide)
+    if b and not seen[b] then seen[b] = true; out[#out + 1] = { b = b, key = key, mouse = mouse, slide = slide } end
+  end
+  local slots, skip = {}, { [pane or false] = true, [G("CharacterModelFrame") or false] = true, [G("CharacterModelScene") or false] = true }
+  if PW.UpgradeTable and PW.UpgradeTable.Frame() then skip[PW.UpgradeTable.Frame()] = true end
+  for _, sl in ipairs(SLOTS) do local b = G(sl[2]); if b then slots[#slots + 1] = { b = b, key = sl[1] } end end
+  for _, n in ipairs(EXTRA_SLOTS) do local b = G(n); if b then slots[#slots + 1] = { b = b, key = n } end end
+  for _, e in ipairs(slots) do
+    skip[e.b] = true
+    add(e.b, e.key, true, true)
+    if covers[e.key] then add(covers[e.key], e.key, true, false) end
+  end
+  local drawn = drawnInWindow(skip)
+  for _, e in ipairs(slots) do
+    local b = e.b
+    if b.GetCenter then
+      local cx, cy = b:GetCenter()   -- (not "b.GetCenter and b:GetCenter()": that keeps only the first value)
+      local w = b.GetWidth and b:GetWidth()
+      if cx and cy and w and w > 0 then
+        for _, r in ipairs(drawn) do if onSlot(r, cx, cy, w) then add(r, e.key, false, true) end end
+      end
+    end
+  end
+  return out
+end
+-- /pw slotframes (user 2026-12-09: Forever's slot frames still showed): everything anywhere in the UI drawn on the
+-- Head slot, with its name, parents, size and layer, and whether the fade finds it
+function PW.SlotFramesReport()
+  local head = G("CharacterHeadSlot")
+  if not (head and head.GetCenter) then return "no Head slot" end
+  local cx, cy = head:GetCenter()
+  local w = head:GetWidth() or 0
+  if not (cx and cy) then return "the Head slot has no position (open the Character window first)" end
+  local fading = {}
+  for _, e in ipairs(fadeButtons()) do fading[e.b] = true end
+  local function nameOf(f)
+    local n = f.GetName and f:GetName()
+    if n then return n end
+    local p = f.GetParent and f:GetParent()
+    return "(" .. (f.GetObjectType and f:GetObjectType() or "?") .. " of " .. (p and (p.GetName and p:GetName() or "?") or "-") .. ")"
+  end
+  local function chain(f)
+    local t, p = {}, f.GetParent and f:GetParent()
+    while p and #t < 8 do t[#t + 1] = (p.GetName and p:GetName()) or "?"; p = p.GetParent and p:GetParent() end
+    return table.concat(t, " < ")
+  end
+  -- (every touch guarded: the walk meets frames the game locks from addons, which throw)
+  local on, n, locked = {}, 0, 0
+  local function entry(r)
+    local x, y = r:GetCenter()
+    local rw = r:GetWidth() or 0
+    if not (x and y and math.abs(x - cx) <= 10 and math.abs(y - cy) <= 10 and rw <= w * 3 and #on < 60) then return end
+    local tex = r.GetTexture and r:GetTexture()
+    on[#on + 1] = { name = nameOf(r), parents = chain(r), w = rw, h = r:GetHeight() or 0,
+      kind = r.GetObjectType and r:GetObjectType(), layer = r.GetDrawLayer and r:GetDrawLayer() or nil,
+      tex = tex and tostring(tex) or nil, alpha = r.GetAlpha and r:GetAlpha(), shown = r.IsVisible and r:IsVisible(),
+      fades = fading[r] == true }
+  end
+  local function look(f, depth)
+    if depth > 12 or n > 20000 then return end
+    n = n + 1
+    local ok, regs, kids = pcall(function() return { f:GetRegions() }, { f:GetChildren() } end)
+    if not ok then locked = locked + 1 return end
+    for _, r in ipairs(regs) do if not pcall(entry, r) then locked = locked + 1 end end
+    for _, c in ipairs(kids) do if not pcall(entry, c) then locked = locked + 1 end end
+    for _, c in ipairs(kids) do look(c, depth + 1) end
+  end
+  look(UIParent, 1)
+  local nf = 0
+  for _ in pairs(fading) do nf = nf + 1 end
+  return { at = time(), on = on, fading = nf, head = { x = cx, y = cy, w = w }, looked = n, locked = locked }
+end
+-- set an opacity ourselves (the hold below lets our own changes through)
+local function setA(b, a) b.pwOwnSet = true; b:SetAlpha(a); b.pwOwnSet = nil end
+-- hold a faded frame at its target: the game or Forever sets slots back to full opacity when they update (user
+-- 2026-12-09 /pw slotframes: the Head slot at 1 while expanded, a button inside it still 0), which brought them back
+local function hold(b)
+  if b.pwHooked or not hooksecurefunc then return end
+  b.pwHooked = true
+  pcall(hooksecurefunc, b, "SetAlpha", function(self, a)
+    if self.pwOwnSet or self.pwHoldA == nil or a == self.pwHoldA then return end
+    setA(self, self.pwHoldA)
+  end)
+end
+-- one slot's slide: out (sliding away and fading) or back in (from where it went, to its own opacity), in dur seconds
+local function slide(b, key, out, dur, toA)
+  local g = b.pwSlide
+  if not g then
+    g = b:CreateAnimationGroup()
+    b.pwSlide = g
+    g.jump = g:CreateAnimation("Translation")   -- (back in: first to where it slid to, at once)
+    g.jump:SetOrder(1)
+    g.move = g:CreateAnimation("Translation")
+    g.move:SetOrder(2)
+    if g.move.SetSmoothing then g.move:SetSmoothing("OUT") end
+    g.fade = g:CreateAnimation("Alpha")
+    g.fade:SetOrder(2)
+    g:SetToFinalAlpha(true)
+    g:SetScript("OnFinished", function()
+      setA(b, g.endA)
+      if slotsFaded then b.pwHoldA = 0 end
+    end)
+  end
+  local d = SLIDE_DIR[key]
+  local dx, dy = d and d * FADE_SLIDE or 0, d and 0 or -FADE_SLIDE
+  local fromA = out and ((b.GetAlpha and b:GetAlpha()) or 1) or 0
+  g.jump:SetDuration(0.001)
+  g.jump:SetOffset(out and 0 or dx, out and 0 or dy)
+  g.move:SetDuration(dur)
+  g.move:SetOffset(out and dx or -dx, out and dy or -dy)
+  g.fade:SetDuration(dur)
+  g.fade:SetFromAlpha(fromA)
+  g.fade:SetToAlpha(toA)
+  g.endA = toA
+  g:Stop(); g:Play()
+end
+local function setSlotsFaded(faded, animate)
+  if slotsFaded == faded then return end
+  slotsFaded = faded
+  local list = fadeButtons()
+  -- each back to the opacity it had (a frame Forever keeps half see-through stays so)
+  for _, e in ipairs(list) do
+    -- (kept from the first time: a fade begun mid-fade would otherwise take a half-faded opacity as its own)
+    if faded and not e.b.pwBaseA then e.b.pwBaseA = (e.b.GetAlpha and e.b:GetAlpha()) or 1 end
+    e.target = faded and 0 or (e.b.pwBaseA or 1)
+    hold(e.b)
+    e.b.pwHoldA = nil   -- (let go while it moves; held again at the end of a fade out)
+  end
+  for _, e in ipairs(list) do
+    local b = e.b
+    if e.mouse and b.EnableMouse then b:EnableMouse(not faded) end
+    -- the slide: an animation, drawn only (out of combat, and only when animating). It carries the fade too: when an
+    -- animation ends the game puts the frame back as it was when it began, opacity included (user 2026-12-09: the
+    -- slots slid out, then came back), so the fade is its own Alpha animation, kept at its end. A kept opacity then
+    -- stays over the frame's own until another animation's replaces it (stopping doesn't clear it: collapsing left
+    -- the slots hidden for good), so coming back is an animation too: in from where it slid to, or at once
+    local inCombat = InCombatLockdown and InCombatLockdown()
+    if e.slide and b.CreateAnimationGroup and (b.pwSlide or (faded and animate and not inCombat)) then
+      e.anim = pcall(slide, b, e.key, faded, (animate and not inCombat) and FADE_TIME or 0.001, e.target)
+    end
+  end
+  if not animate then
+    for _, e in ipairs(list) do setA(e.b, e.target); if faded and not e.anim then e.b.pwHoldA = 0 end end
+    if fader then fader:SetScript("OnUpdate", nil) end
+    return
+  end
+  -- the fade: each from where it is now to the target, eased
+  local tween = {}
+  for _, e in ipairs(list) do if not e.anim then tween[#tween + 1] = e end end
+  list = tween
+  for _, e in ipairs(list) do e.from = e.b:GetAlpha() or (1 - e.target) end
+  fader = fader or CreateFrame("Frame")
+  local t = 0
+  fader:SetScript("OnUpdate", function(self, el)
+    t = t + (el or 0)
+    local k = math.min(1, t / FADE_TIME)
+    k = 1 - (1 - k) * (1 - k)
+    for _, e in ipairs(list) do setA(e.b, e.from + (e.target - e.from) * k) end
+    if k >= 1 then
+      if faded then for _, e in ipairs(list) do e.b.pwHoldA = 0 end end
+      self:SetScript("OnUpdate", nil)
+    end
+  end)
+end
+PW.CT.SlotsFaded = function() return slotsFaded == true end   -- (for tests)
+PW.CT.SetSlotsFaded = function(f, a) setSlotsFaded(f, a) end   -- (for tests)
 
 -- Blizzard's own pop-out arrows (Equipment Manager's), hidden while our tab is open
 local function hideBlizzardArrows()
@@ -940,6 +1233,7 @@ local function setActive(on)
     C_Timer.After(0, function() hideBlizzardArrows(); refreshDelta(); decorateStats(); placeTab(); enforceLooks() end)
   else
     pane:Hide()
+    setSlotsFaded(false, false)   -- (Blizzard's tabs get their slots back at once)
     C_Timer.After(0, restoreGameLook)
     for _, c in pairs(covers) do c:Hide() end
     clearPreviews()
@@ -1216,11 +1510,21 @@ PW:On("ADDON_LOADED", function(name) if name == "Pathway" then ensure() end end)
 ---------------------------------------------------------------------------
 -- a slot on the panel's strip: a small game button with the slot's name (2026-12-04: names, not icons); the
 -- chosen one stays lit. Placed by the paint, as the widths follow the names.
+local stripTextW = {}   -- each slot name's width on the strip, measured once at full size
+local STRIP_H, STRIP_GAP, STRIP_ARROW = 22, 3, 11   -- the slot buttons' height, the gap between rows, the arrows' size
 stripButton = function(i)
   if stripBtns[i] then return stripBtns[i] end
-  local b = PW.W.button(pane.strip, 50, 20, "")
+  local b = PW.W.button(pane.strip, 50, STRIP_H, "")
   if b.SetNormalFontObject then pcall(b.SetNormalFontObject, b, "GameFontNormalSmall"); pcall(b.SetHighlightFontObject, b, "GameFontHighlightSmall") end
+  -- the slot's best upgrade as arrows after its name (user 2026-12-09: bigger buttons, two rows if need be)
+  b.arrows = PW.W.arrows(b, STRIP_ARROW)
+  b.arrows:SetPoint("RIGHT", b, "RIGHT", -5, 0)
   b:SetScript("OnClick", function(self) PW.charSel = self.slot; PW:PaintCharacterTab() end)
+  -- a green border when the slot's best is a Big upgrade you can get and afford now (user 2026-12-09)
+  b.glow = PW.W.border(b, 2)
+  b.glow:SetPoint("TOPLEFT", -2, 2); b.glow:SetPoint("BOTTOMRIGHT", 2, -2)
+  b.glow:SetColor(0.25, 1, 0.25, 0.9)
+  b.glow:Hide()
   b:SetScript("OnEnter", function(self)
     local e = self.e
     if not e then return end
@@ -1228,6 +1532,7 @@ stripButton = function(i)
     GameTooltip:SetText(SLOT_LABEL[e.slot] .. ": " .. e.n .. (e.n == 1 and " upgrade" or " upgrades"))
     GameTooltip:AddLine("Best: " .. e.gain .. "  " .. qualityHex(e.best.d.q) .. e.best.d.name .. "|r", 1, 1, 1, true)
     GameTooltip:AddLine("Makes your gear about " .. (e.best.pct or 0) .. "% better.", .9, .9, .9, true)
+    if self.glow:IsShown() then GameTooltip:AddLine("A big upgrade you can get now.", .25, 1, .25, true) end
     GameTooltip:AddLine("Click to see them.", .7, .7, .7, true)
     GameTooltip:Show()
   end)
@@ -1244,13 +1549,30 @@ function PW:PaintCharacterTab()
     res = PW.lastDone
   end
   local sets = res and res.sets or {}
+  -- expanded, Preview isn't a tab (the panel is the preview): back to the build
+  if PathwayDB.tableOpen == true and PW.panelView == "preview" then PW.panelView = nil end
   PW.setIndex = math.min(PW.setIndex or 1, math.max(1, #sets))
   local set = sets[PW.setIndex]
   for i, b in ipairs(buildBtns) do
     local s = sets[i]
     b:SetShown(s ~= nil)
     b.set = s
-    if s then paintBuildButton(b, s, i == PW.setIndex) end
+    -- (not while Preview or Saved is picked: the build tab goes back to a tab to click, user 2026-12-09)
+    if s then paintBuildButton(b, s, i == PW.setIndex and PW.panelView == nil) end
+  end
+  if pane.savedTab then
+    local n = PW.Saved and #PW.Saved.List() or 0
+    pane.savedTab.pwLabel = n > 0 and ("Saved (" .. n .. ")") or "Saved"
+    pane.savedTab:SetText(pane.savedTab.pwLabel)
+    PW.W.selectTab(pane.savedTab, PW.panelView == "saved")
+  end
+  if pane.previewTab then
+    -- how many you're trying on, as Saved counts what's saved (user 2026-12-09)
+    local nTry = 0
+    for _, p in pairs(PW.preview) do if p.d then nTry = nTry + 1 end end
+    pane.previewTab.pwLabel = nTry > 0 and ("Preview (" .. nTry .. ")") or "Preview"
+    pane.previewTab:SetText(pane.previewTab.pwLabel)
+    PW.W.selectTab(pane.previewTab, PW.panelView == "preview")
   end
   layoutBuildButtons(math.max(#sets, 1))
   local scanAt = PW:PriceAge()
@@ -1320,17 +1642,39 @@ function PW:PaintCharacterTab()
       c.prev:Hide(); c.ring:Hide()
     end
   end
-  if resetBtn then resetBtn:SetShown(tryCount > 0) end
-  if pane.listAll then pane.listAll:SetShown(tryCount > 0) end
+  -- Take off all and List tried-on: not shown where Preview is (user 2026-12-09: it has Remove all, a "-" per item and
+  -- Add all per source); a build without the expanded view (no Preview) keeps them
+  local hasPreview = PW.UpgradeTable ~= nil
+  if resetBtn then resetBtn:SetShown(tryCount > 0 and not hasPreview) end
+  if pane.listAll then pane.listAll:SetShown(tryCount > 0 and not hasPreview) end
   layoutBuildButtons(math.max(#sets, 1))   -- again, now the right-hand buttons are settled
   if PW.UpgradeTable then PW.UpgradeTable.Paint(res, set, message) end
   local expanded = PW.UpgradeTable ~= nil and PathwayDB.tableOpen == true   -- (a build without the table ignores it)
   if pane.allBtn then pane.allBtn:SetText(expanded and "Collapse" or "Expand") end
-  -- expanded: the table beside the window has every slot, so the panel's slot list steps aside (user 2026-12-09: the
-  -- space will hold something else later; for now it says so)
-  if expanded and not message then
-    empty.head:SetText("In expanded mode, more coming soon"); empty.body:SetText(""); empty.btn:Hide()
-    empty:Show()
+  -- the build tabs and buttons: on the expanded view's top bar while it's open, else on the panel
+  dockTop(expanded and PW.UpgradeTable.Frame() or pane)
+  setSlotsFaded(expanded, true)
+  layoutBuildButtons(math.max(#sets, 1))
+  -- expanded: the table beside the window has every slot, so the panel's slot list steps aside for what you're
+  -- trying on: its total, the picked item in detail, and the items by source (UpgradeTable.lua, user 2026-12-09)
+  -- the panel's view: the slot list (nil), what you're trying on ("preview": always so while expanded) or Saved
+  local view = not message and PW.panelView or nil
+  -- (expanded: Saved shows in the table; the panel stays on Preview, user 2026-12-09)
+  local savedView = view == "saved" and not expanded
+  local previewView = PW.UpgradeTable ~= nil and not message and (view == "preview" or expanded)
+  if PW.UpgradeTable then PW.UpgradeTable.PaintPanel(pane, res, set, previewView, not expanded) end
+  pane.savedList:SetShown(savedView)
+  if savedView then
+    empty:Hide()
+    title:SetText(""); now:SetText(""); note:SetText("")
+    for _, r in ipairs(optRows) do r:Hide() end
+    for _, b in ipairs(stripBtns) do b:Hide() end
+    for _, c in pairs(covers) do c.sel:Hide() end
+    pane.savedList.Paint()
+    return
+  end
+  if previewView then
+    empty:Hide()
     title:SetText(""); now:SetText(""); note:SetText("")
     for _, r in ipairs(optRows) do r:Hide() end
     for _, b in ipairs(stripBtns) do b:Hide() end
@@ -1347,36 +1691,62 @@ function PW:PaintCharacterTab()
   -- no slot picked yet: open on the best upgrade (2026-12-04: a "Pick a slot" prompt with an empty panel looked
   -- like nothing had loaded)
   if not sel or not SLOT_GROUP[sel] then sel = firstUp or 1 end
+  PW.charShown = sel   -- (the expanded view lights it in All)
   for slot, c in pairs(covers) do c.sel:SetShown(slot == sel) end
   -- the slot strip: one icon per slot with an upgrade; the chosen one lit
-  local x = 0
+  -- (each name measured once, at full size: measured while the strip was shrunk, the width came back a little
+  -- different, so every redraw picked another size; user 2026-12-09: clicking a star made the names grow and shrink)
+  pane.strip:SetScale(1)
+  local avail = (pane:GetWidth() or 0) - 28
+  local x, line, widest = 0, 0, 0
   for i, e in ipairs(withUps) do
     local b = stripButton(i)
     b.slot, b.e = e.slot, e
     local label = SLOT_LABEL[e.slot]
     b:SetText(label)
-    local fs = b.GetFontString and b:GetFontString()
-    local tw = fs and fs.GetStringWidth and fs:GetStringWidth() or 0
-    if not tw or tw <= 0 then tw = #label * 6 end
-    -- just the slot's name (2026-12-04, user: arrows here made the strip shrink and its text too small; the arrows
-    -- stay on the slots and the options)
-    local w = math.floor(tw + 12)
-    b:SetWidth(w)
-    b:ClearAllPoints(); b:SetPoint("LEFT", pane.strip, "LEFT", x, 0)
-    x = x + w + 2
+    local tw = stripTextW[label]
+    if not tw then
+      local fs = b.GetFontString and b:GetFontString()
+      tw = fs and fs.GetStringWidth and fs:GetStringWidth() or 0
+      if not tw or tw <= 0 then tw = #label * 6 else stripTextW[label] = tw end
+    end
+    -- the name, then the best upgrade's arrows (user 2026-12-09: bigger buttons with the arrows, a second row when
+    -- they don't fit on one; 2026-12-04 the arrows had made a one-row strip shrink and its text too small)
+    local n = e.tier and e.tier.n or 0
+    PW.W.setArrows(b.arrows, n, e.ok)
+    b.arrows:SetShown(n > 0)
+    local aw = n > 0 and (n * (STRIP_ARROW - 2) + 2 + 4) or 0
+    if b.GetFontString then
+      local fs = b:GetFontString()
+      if fs and fs.ClearAllPoints then fs:ClearAllPoints(); fs:SetPoint("LEFT", b, "LEFT", 7, 0) end
+    end
+    local w = math.floor(tw + 14 + aw)
+    b:SetSize(w, STRIP_H)
+    if x > 0 and avail > 0 and x + w > avail and line == 0 then x, line = 0, 1 end   -- (two rows at most)
+    b:ClearAllPoints(); b:SetPoint("TOPLEFT", pane.strip, "TOPLEFT", x, -line * (STRIP_H + STRIP_GAP))
+    x = x + w + 3
+    widest = math.max(widest, x - 3)
     if e.slot == sel then b:LockHighlight() else b:UnlockHighlight() end
     b.selected = e.slot == sel
+    b.glow:SetShown(e.ok and e.tier and e.tier.n == 3 or false)
     b:Show()
   end
   for i = #withUps + 1, #stripBtns do stripBtns[i]:Hide() end
-  pane.strip:SetWidth(math.max(1, x - 2))
-  -- many slots (2026-12-04: "Ranged" ran past the panel's edge): the row shrinks to fit, its middle where it was
-  local avail = (pane:GetWidth() or 0) - 28
-  local sc = (avail > 0 and x - 2 > avail) and (avail / (x - 2)) or 1
+  local lines = (#withUps > 0) and (line + 1) or 1
+  pane.strip:SetSize(math.max(1, widest), lines * STRIP_H + (lines - 1) * STRIP_GAP)
+  -- still too many for two rows (2026-12-04: "Ranged" ran past the panel's edge): the strip shrinks to fit
+  local sc = (avail > 0 and widest > avail) and (avail / widest) or 1
   pane.strip:SetScale(sc)
   pane.strip:ClearAllPoints()
-  pane.strip:SetPoint("TOPLEFT", pane, "TOPLEFT", 14 / sc, (-71 + 12 * sc) / sc)
+  pane.strip:SetPoint("TOPLEFT", pane, "TOPLEFT", 14 / sc, -58 / sc)
   pane.stripScale = sc
+  pane.stripLines = lines
+  -- the options move down for a second row
+  local down = math.floor((lines - 1) * (STRIP_H + STRIP_GAP) * sc + 0.5)
+  if pane.optDown ~= down then
+    pane.optDown = down
+    for _, r in ipairs(optRows) do r.place(down) end
+  end
   local row = rowFor(set, sel)
   title:SetText(#withUps > 0 and "" or SLOT_LABEL[sel])
   now:SetText("")   -- what you wear there: shown when hovering an option (2026-12-04: the line ran off the panel)
@@ -1384,7 +1754,8 @@ function PW:PaintCharacterTab()
   local fdbShown = false   -- a ForeverDB vendor or boss drop on show: its credit goes under the list (its terms; user 2026-12-05)
   for i, r in ipairs(optRows) do
     local u = ups[i]
-    r.u, r.slot = u, sel
+    r.u, r.slot, r.set = u, sel, set
+    r.star.Refresh(false)
     if u then
       r.icon.link = u.d.link
       local p = PW.preview[sel]
@@ -1416,7 +1787,7 @@ function PW:PaintCharacterTab()
       local needLvl, ok, t = info.needLvl, info.ok, info.tier
       setFit(r.price, info.price)
       PW.W.setArrows(r.arrows, t.n, ok)
-      r.gain:SetText((ok and GREEN or WARN) .. t.short .. "|r")
+      r.gain:SetText(PW.W.pctText(u, ok))   -- (user 2026-12-09: the number, was Small / Good / Big)
       r.icon.tierLines = info.lines
       local owned = row.worn and row.where and row.where ~= "worn" and row.worn.link
       r.icon.cmpLink = owned or nil

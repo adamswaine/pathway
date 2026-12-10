@@ -120,7 +120,8 @@ for i, act in ipairs(PW.ACTIVITIES) do
   b:SetScript("OnLeave", hideTip)
   actBtns[i] = b
 end
--- where upgrades are looked for (2026-12-04): the Auction House, and with QuestieDB vendors, quest rewards and drops
+-- where upgrades are looked for (2026-12-04): the Auction House, vendors, quest rewards and drops (all bundled from
+-- ForeverDB since 2026-12-10; QuestieDB only adds named mobs out in the world)
 local srcBox = box(steps, "Where to look", -218, 72)
 local SOURCES = {
   { key = "ah", label = "Auction House", icon = "INV_Misc_Coin_01", tip = "Gear listed on the Auction House, from your last scan." },
@@ -128,10 +129,13 @@ local SOURCES = {
   { key = "vendor", label = "Vendors", icon = "INV_Misc_Bag_10",
     tip = "Gear sold by vendors friendly to you, at their prices, as players saw them in WoW Forever. Vendor data from ForeverDB.net (https://foreverdb.net).",
     off = function() return not PW.World.HasVendors() end, offTip = "Pathway's vendor data is missing." },
-  { key = "quest", label = "Quests", icon = "INV_Misc_Book_08", tip = "Quest rewards from quests you can still do.", needs = true },
+  -- ForeverDB's quest rewards, bundled (2026-12-10): no QuestieDB needed
+  { key = "quest", label = "Quests", icon = "INV_Misc_Book_08",
+    tip = "Gear rewards from quests you can still do, as players saw them in WoW Forever. Quest data from ForeverDB.net (https://foreverdb.net).",
+    off = function() return not (PW.World.HasQuests() or PW.World.Available()) end, offTip = "Pathway's quest data is missing." },
   -- boss drops: ForeverDB's dungeon loot, bundled (0.36.0); QuestieDB adds named mobs out in the world
   { key = "drop", label = "Drops", icon = "INV_Misc_Bone_HumanSkull_01",
-    tip = "Gear dungeon bosses drop, as players saw it drop in WoW Forever, with the drop chance (data from ForeverDB.net, https://foreverdb.net). With QuestieDB, named mobs out in the world too (no drop chances).",
+    tip = "Gear dungeon bosses and rare mobs out in the world drop, as players saw it drop in WoW Forever, with the drop chance where it's known (data from ForeverDB.net, https://foreverdb.net).",
     off = function() return not (PW.World.HasDrops() or PW.World.Available()) end, offTip = "Pathway's drop data is missing." },
 }
 local srcBtns = {}
@@ -150,7 +154,7 @@ for i, so in ipairs(SOURCES) do
   srcBtns[i] = b
 end
 local srcNote = text(srcBox, "GameFontDisableSmall"); srcNote:SetPoint("TOPRIGHT", srcBox, "TOPRIGHT", -12, -10)
-srcNote:SetText("Quests need QuestieDB (install Questie)")
+srcNote:SetText("")
 local prioBox = box(steps, "Stat priorities", -296, nil, 46)
 local prioLines = {}
 for i = 1, 4 do
@@ -307,7 +311,7 @@ local function paintPicker()
       b:Hide()
     end
   end
-  -- quests need QuestieDB: greyed out without it (vendors and drops are bundled)
+  -- greyed out only when Pathway's own data is missing (vendors, quests and drops are all bundled)
   local has = PW.World.Available()
   for _, b in ipairs(srcBtns) do
     local can = (not b.so.needs or has) and not (b.so.off and b.so.off())

@@ -25,6 +25,11 @@ function W.Available() return dbs() ~= nil end
 function W.HasVendors() return PW.FDB ~= nil and type(PW.FDB.GEAR) == "table" and next(PW.FDB.GEAR) ~= nil end
 -- boss drops seen in Forever, bundled (ForeverDB's dungeon loot, 0.36.0): no QuestieDB needed
 function W.HasDrops() return PW.FDB ~= nil and type(PW.FDB.DROPS) == "table" and next(PW.FDB.DROPS) ~= nil end
+-- quest rewards players saw in Forever, bundled (ForeverDB answered our ask, 2026-12-10): no QuestieDB needed, and
+-- QuestieDB's Classic reward lists aren't used when these are there
+function W.HasQuests() return PW.FDB ~= nil and type(PW.FDB.QREWARD) == "table" and next(PW.FDB.QREWARD) ~= nil end
+-- rares out in the world, bundled (ForeverDB's /creatures, 2026-12-10): QuestieDB's named mobs only when these are missing
+function W.HasMobs() return PW.FDB ~= nil and type(PW.FDB.MOB_DROPS) == "table" and next(PW.FDB.MOB_DROPS) ~= nil end
 
 local function get(db, id, field)
   local ok, v = pcall(db.Get, id, field)
@@ -125,7 +130,8 @@ local function me(level)
   local _, _, raceID = call(UnitRace, "player")
   local _, _, classID = call(UnitClass, "player")
   local faction = call(UnitFactionGroup, "player")
-  local m = { level = level, race = byId[raceID or 0], class = classID and 2 ^ (classID - 1) or nil,
+  local _, classFile = call(UnitClass, "player")
+  local m = { level = level, race = byId[raceID or 0], class = classID and 2 ^ (classID - 1) or nil, classFile = classFile,
     f = faction == "Horde" and "H" or "A", skyborne = raceID == 95 or raceID == 96 }
   -- an "all of the old faction" mask counts for Skyborne too, in case a quest still carries the pre-Skyborne mask
   local old = faction == "Horde" and { 2, 16, 32, 128 } or { 1, 4, 8, 64 }
@@ -202,6 +208,30 @@ function W.Index(step, level)
       e.fdb = g
     end
   end
+  -- quest rewards players saw in Forever (ForeverDB; e.fdbQuest: { item level, required level, quest, quest, ... })
+  for id, q in pairs(W.HasQuests() and PW.FDB.QREWARD or {}) do
+    if not (level > 0 and farFrom(q[1] or 0, level)) then
+      local e = byId[id]
+      if not e then
+        e = { id = id, req = q[2] or 0, ilvl = q[1] }
+        out[#out + 1] = e
+        byId[id] = e
+      end
+      e.fdbQuest = q
+    end
+  end
+  -- rares' drops players saw in Forever (ForeverDB; e.fdbMob: { item level, required level, npc, chance, ... })
+  for id, d in pairs(W.HasMobs() and PW.FDB.MOB_DROPS or {}) do
+    if not (level > 0 and farFrom(d[1] or 0, level)) then
+      local e = byId[id]
+      if not e then
+        e = { id = id, req = d[2] or 0, ilvl = d[1] }
+        out[#out + 1] = e
+        byId[id] = e
+      end
+      e.fdbMob = d
+    end
+  end
   -- boss drops players saw in Forever (ForeverDB; e.fdbDrop: { item level, required level, dungeon, boss, chance, kills })
   for id, d in pairs(W.HasDrops() and PW.FDB.DROPS or {}) do
     if not (level > 0 and farFrom(d[1] or 0, level)) then
@@ -268,10 +298,53 @@ local function questSource(N, Q, q, m)
   return src
 end
 
+-- your standing with a faction (1 hated .. 8 exalted), or nil when the game doesn't say (a faction you haven't met)
+local function standing(id)
+  local f = C_Reputation and C_Reputation.GetFactionDataByID
+  if f then
+    local d = call(f, id)
+    if type(d) == "table" and d.reaction then return d.reaction end
+  end
+  return select(3, call(GetFactionInfoByID, id))
+end
+W.standing = standing
+-- a quest whose gear reward players saw in Forever (ForeverDB): nil if you've done it, it isn't for your side or class,
+-- it's more than a level above you, or your reputation is outside what it needs. A faction you haven't met counts as
+-- below Neutral's top: a quest needing more than Neutral waits (unknown is not "none needed").
+local function fdbQuestSource(qid, m)
+  local q = PW.FDB.QUEST_GEAR and PW.FDB.QUEST_GEAR[qid]
+  if not q or questDone(qid) then return nil end
+  if (q.r or 0) > m.level + 1 then return nil end
+  if q.s and q.s ~= m.f then return nil end
+  if q.c and m.classFile and q.c ~= m.classFile then return nil end
+  if q.rep then
+    local st = standing(q.rep.id)
+    if q.rep.min and (st or 4) < q.rep.min then return nil end
+    if q.rep.max and st and st > q.rep.max then return nil end
+  end
+  local first = {}
+  for _, p in ipairs(q.all or {}) do
+    if #first >= 3 then break end
+    if not questDone(p[1]) then first[#first + 1] = p[2] end
+  end
+  if q.any and #q.any > 0 then
+    local any = false
+    for _, p in ipairs(q.any) do if questDone(p[1]) then any = true break end end
+    if not any and #first < 3 then first[#first + 1] = q.any[1][2] end
+  end
+  return { kind = "quest", quest = qid, name = q.n, level = q.l, req = q.r or 0, inLog = inLog(qid), before = first,
+    giver = q.g, map = q.m, x = q.x, y = q.y, zone = q.z or mapName(q.m), classicPlace = q.cp, fromItem = q.fi,
+    rep = q.rep, fdb = true }
+end
+
 -- a ForeverDB vendor friendly to you selling it, cheapest first (the line is sorted by price), and how many in all
 local function fdbVendor(e, m)
   local g, V = e.fdb, PW.FDB and PW.FDB.VENDORS
   if not (g and V) then return nil, 0 end
+  -- gear needing a reputation you haven't: not offered (user 2026-12-10, "hidden": Highlander's Cloth Girdle needs
+  -- Honored with The League of Arathor). A faction you haven't met counts as Neutral at best.
+  local rep = PW.FDB.GEAR_REP and PW.FDB.GEAR_REP[e.id]
+  if rep and rep[2] and (standing(rep[1]) or 4) < rep[2] then return nil, 0 end
   local mine = m.f == "H" and "Horde" or "Alliance"
   local found, n = nil, 0
   for i = 3, #g - 1, 2 do
@@ -358,9 +431,34 @@ local function fdbDropSource(e)
   if not dg then return nil end
   local src = { kind = "drop", name = d[4], rank = "boss", dungeon = dg[1], raid = dg[2] == "raid" or nil,
     dungeonLevels = dg[3] and { dg[3], dg[4] } or nil, chance = d[5], kills = d[6], fdb = true }
-  local at = entrance(dg[1])
-  if at and at.map then src.map, src.x, src.y, src.zone, src.classicPlace = at.map, at.x, at.y, mapName(at.map), true end
+  -- the entrance: ForeverDB's, from the Forever client (2026-12-10); else QuestieDB's (Classic) if it's installed
+  if dg[5] and dg[6] then
+    src.map, src.x, src.y, src.zone = dg[5], dg[6], dg[7], mapName(dg[5])
+  else
+    local at = entrance(dg[1])
+    if at and at.map then src.map, src.x, src.y, src.zone, src.classicPlace = at.map, at.x, at.y, mapName(at.map), true end
+  end
   return src
+end
+-- a rare out in the world dropping it, as players saw in Forever (ForeverDB): the best chance first; where it spawns
+-- (seen in Forever, else Classic spawn data, said in its tooltip)
+local function fdbMobSource(e)
+  local d, M = e.fdbMob, PW.FDB.MOBS
+  if not (d and M) then return nil, 0 end
+  local best, bestCh, n = nil, -1, 0
+  for i = 3, #d, 2 do
+    local mob = M[d[i]]
+    if mob then
+      n = n + 1
+      local ch = d[i + 1] or 0   -- (false: not known)
+      if ch > bestCh then best, bestCh = i, ch end
+    end
+  end
+  if not best then return nil, 0 end
+  local mob = M[d[best]]
+  return { kind = "drop", npc = d[best], name = mob[1], rank = mob[4] and "rare elite" or "rare", level = mob[3],
+    map = mob[5], x = mob[6], y = mob[7], zone = mob[8] or mapName(mob[5]), classicPlace = not mob[9] or nil,
+    chance = d[best + 1] or nil, fdb = true }, n
 end
 
 -- where you can get this item, among the kinds ticked in settings (want: { quest, vendor, drop }): a quest you can
@@ -368,7 +466,13 @@ end
 local function findSource(e, m, want)
   local _, N, Q = dbs()
   local found, n = nil, 0
-  if want.quest and N then
+  if want.quest and e.fdbQuest then
+    for i = 3, #e.fdbQuest do
+      local s = fdbQuestSource(e.fdbQuest[i], m)
+      if s then n = n + 1; found = found or s end
+    end
+  elseif want.quest and N and not W.HasQuests() then
+    -- (QuestieDB's Classic reward lists only for a Pathway without ForeverDB's)
     for _, q in ipairs(e.quests or {}) do
       local s = questSource(N, Q, q, m)
       if s then n = n + 1; found = found or s end
@@ -381,12 +485,14 @@ local function findSource(e, m, want)
   if want.drop and not found then
     -- a boss drop players saw in Forever first; else QuestieDB's named mobs out in the world (its dungeon lines are
     -- Classic loot: ForeverDB's seen-in-Forever loot covers the dungeons)
-    local s = fdbDropSource(e)
-    if not s and N then
-      s = dropSource(N, e.drops)
+    local s, k = fdbDropSource(e), 1
+    if not s then s, k = fdbMobSource(e) end
+    if not s and N and not W.HasMobs() then
+      -- (QuestieDB's named mobs only for a Pathway without ForeverDB's rares)
+      s, k = dropSource(N, e.drops), 1
       if s and s.dungeon then s = nil end
     end
-    if s then n = n + 1; found = s end
+    if s then n = n + math.max(k or 1, 1); found = s end
   end
   if found then found.others = n - 1 end
   return found
@@ -415,7 +521,7 @@ function W.Sources()
   local cd = PW:CharData()
   local s = cd.sources or { ah = true, vendor = true, quest = true, drop = false }
   local has = W.Available()
-  return { ah = s.ah ~= false, vendor = W.HasVendors() and s.vendor == true, quest = has and s.quest == true,
+  return { ah = s.ah ~= false, vendor = W.HasVendors() and s.vendor == true, quest = (has or W.HasQuests()) and s.quest == true,
     drop = (has or W.HasDrops()) and s.drop == true }
 end
 function W.SetSources(s)
@@ -477,9 +583,18 @@ function W.Describe(src, marked)
       lines[#lines + 1] = "Starts from an item: " .. (call(C_Item and C_Item.GetItemNameByID or GetItemInfo, src.fromItem) or "an item")
     end
     if src.before and #src.before > 0 then lines[#lines + 1] = "|cffffd100Do these first:|r " .. table.concat(src.before, ", ") end
+    if src.rep and src.rep.min and src.rep.min > 4 then
+      local names = { "Hated", "Hostile", "Unfriendly", "Neutral", "Friendly", "Honored", "Revered", "Exalted" }
+      lines[#lines + 1] = "Needs " .. (names[src.rep.min] or "?") .. " with " .. (src.rep.name or "a faction") .. "."
+    end
+    if src.fdb then lines[#lines + 1] = "|cff9d9d9dQuest data from ForeverDB.net (https://foreverdb.net)|r" end
   end
   if src.classic then lines[#lines + 1] = PW.CLASSIC_NOTE
-  elseif src.classicPlace then lines[#lines + 1] = "|cff9d9d9d" .. PW.CLASSIC_ICON .. " Entrance from Classic data: should match Forever, not yet confirmed.|r" end
+  elseif src.classicPlace then
+    lines[#lines + 1] = "|cff9d9d9d" .. PW.CLASSIC_ICON .. ((src.kind == "quest" and " Where the quest giver stands")
+      or (src.kind == "drop" and not src.dungeon and " Where it spawns") or " The entrance")
+      .. " is from Classic data: should match Forever, not yet confirmed.|r"
+  end
   if (src.others or 0) > 0 then lines[#lines + 1] = "|cff9d9d9d(also " .. src.others .. " other place" .. (src.others == 1 and "" or "s") .. ")|r" end
   if src.map then
     lines[#lines + 1] = marked and "Click to take the pin off your map." or
