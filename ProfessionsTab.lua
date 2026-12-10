@@ -90,6 +90,43 @@ local TAB_KEY = "Pathway"
 -- Pathway's own icon, as on the Character window's tab (user 2026-12-05: the official logo; was a recipe book)
 local TAB_ICON = "Interface\\AddOns\\Pathway\\Media\\Pathway"
 
+-- a round picture over a window's portrait, for a page drawn above the window: our icon in the portrait's place
+-- (or where portraits sit, if it has none we can find), and the window's corner ring copied on top of it
+function PW.PortraitOver(page, win, icon)
+  local f = CreateFrame("Frame", nil, page)
+  f:SetFrameLevel(math.min(9900, (page.GetFrameLevel and page:GetFrameLevel() or 1) + 20))
+  local pc = tbl(win.PortraitContainer)
+  local port = (pc and tbl(pc.portrait)) or tbl(win.portrait) or tbl(win.Portrait)
+    or (win.GetName and win:GetName() and G(win:GetName() .. "Portrait")) or nil
+  if port and not (port.GetObjectType and port:GetObjectType() == "Texture") then port = nil end
+  f.icon = f:CreateTexture(nil, "ARTWORK")
+  if port then f.icon:SetAllPoints(port)
+  else f.icon:SetSize(60, 60); f.icon:SetPoint("TOPLEFT", win, "TOPLEFT", -5, 7) end
+  f.icon:SetTexture(icon)
+  local m = f.CreateMaskTexture and f.icon.AddMaskTexture and f:CreateMaskTexture() or nil
+  if m then
+    m:SetAllPoints(f.icon)
+    m:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    f.icon:AddMaskTexture(m)
+    f.mask = m
+  end
+  -- the ring: the window's top-left corner piece, the same picture in the same place
+  local ns = tbl(win.NineSlice)
+  local corner = ns and tbl(ns.TopLeftCorner)
+  if corner and corner.GetObjectType and corner:GetObjectType() == "Texture" then
+    f.ring = f:CreateTexture(nil, "OVERLAY")
+    f.ring:SetAllPoints(corner)
+    local atlas = corner.GetAtlas and corner:GetAtlas()
+    if atlas and f.ring.SetAtlas then f.ring:SetAtlas(atlas)
+    else
+      f.ring:SetTexture(corner.GetTexture and corner:GetTexture())
+      if corner.GetTexCoord then f.ring:SetTexCoord(corner:GetTexCoord()) end
+    end
+  end
+  f.port = port
+  return f
+end
+
 local function tabsAPI()
   local core = rawget(_G, "ForeverCore")
   local t = type(core) == "table" and type(core.ProfessionTabs) == "table" and core.ProfessionTabs or nil
@@ -139,6 +176,10 @@ local function buildPage(pf)
   -- our page, its child, was 85% too and the game's page showed through it)
   if page.SetIgnoreParentAlpha then page:SetIgnoreParentAlpha(true) end
   page:Hide()
+  -- the window's round portrait, top left (user 2026-12-10: our page, on a higher layer, cut the hammer in half):
+  -- Pathway's logo there instead while our page shows, over the page, with the window's corner ring copied over it.
+  -- On our page, so the game's portrait comes back with the other tabs.
+  page.portrait = PW.PortraitOver and PW.PortraitOver(page, pf, TAB_ICON) or nil
   page.wash = page:CreateTexture(nil, "BACKGROUND", nil, -8); page.wash:SetAllPoints()
   -- solid (user 2026-12-06, p1.png: without ForeverCore the game's profession overview showed through the page); the
   -- profession picture is our own copy (page.art), drawn over it
