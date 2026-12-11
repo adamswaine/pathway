@@ -1,8 +1,8 @@
 -- Upgrades on the game's own Character window (spec/SPEC-pw-character.md): an "Upgrades" button after the sidebar
 -- buttons. On it, the game's stats stay and Pathway's panel sits under the window, in Blizzard's panel frame.
--- The panel's slot strip has a small button, named, for each slot with an upgrade (the best gain shows on the slot
--- itself; green: affordable now, yellow: not); clicking one shows that slot's options below (2026-12-04: replaced the side arrows on the slots and
--- their pop-out, to keep the clicking in one place). Picking an option TRIES IT ON: the slot and the model show
+-- The panel opens on the Best page: each slot's top pick, the best buy today marked (2026-12-11: replaced the strip of
+-- slot buttons). The best gain also shows on each slot itself (green: affordable now, yellow: not); clicking a row or a
+-- slot shows that slot's options. Picking an option TRIES IT ON: the slot and the model show
 -- it and the stats pane shows (+N)/(-N) beside each stat it changes. Nothing is really equipped. Clicking a slot picks
 -- it instead of picking the item up; right-click takes a try-on off. Builds are chosen in /pw settings.
 local _, NS = ...
@@ -25,9 +25,27 @@ local BLIZZ_PANES = { "PaperDollTitlesPane", "PaperDollEquipmentManagerPane" }
 
 
 local built, active, tab, pane, covers = false, false, nil, nil, {}
-local resetBtn, stripBtns = nil, {}
+local resetBtn = nil
+local stripBtns = {}   -- View 2's slot buttons (the strip, as before 0.39.57)
 local stripButton
+local bestRows = {}   -- the Best page's rows (one per slot with an upgrade)
+local bestRow
 PW.charSel = nil
+-- the panel's view (Debug menu, user 2026-12-11): 1 the Best page, 2 the strip of slot buttons
+function PW.PanelLayout() return (PathwayDB and PathwayDB.panelLayout == 2) and 2 or 1 end
+-- View 1's "see more" mark after a slot's name, and where its star goes: picked in the Debug menu to compare them in
+-- game (user 2026-12-11). Each: its menu words, its picture (nil: "»" in the text) and size
+PW.SEE_MORE = {
+  { text = "Round arrow (spellbook page)", tex = "Interface\\Buttons\\UI-SpellbookIcon-NextPage-Up", size = 18 },
+  { text = "Magnifying glass", tex = "Interface\\Common\\UI-Searchbox-Icon", size = 12 },
+  { text = "Plus", tex = "Interface\\Buttons\\UI-PlusButton-Up", size = 12 },
+  { text = "Chevrons  »", tex = nil },
+  { text = "Small triangle (now)", tex = "Interface\\ChatFrame\\ChatFrameExpandArrow", size = 10 },
+}
+PW.STAR_SPOTS = { { key = "left", text = "Left of the item" }, { key = "icon", text = "On the item's icon" }, { key = "none", text = "None" } }
+function PW.SeeMore() return PW.SEE_MORE[PathwayDB and PathwayDB.dbgSeeMore or 1] or PW.SEE_MORE[1] end
+function PW.SeeMoreSide() return (PathwayDB and PathwayDB.dbgSeeSide) or "right" end   -- (left or right of the name)
+function PW.StarSpot() return (PathwayDB and PathwayDB.dbgStar) or "left" end
 PW.preview = {}   -- slot -> { d, price, key }: items tried on (not really equipped)
 -- slot -> { d, where } or { empty = true }: the best gear you own for the build on screen, where it isn't what you
 -- wear (in your bags or bank). The model, the slots and the stats show it (user 2026-12-05); a try-on goes over it.
@@ -96,14 +114,51 @@ local paintBuildButton   -- defined with the build tabs' layout
 local title, now, note, msg, settingsBtn
 local empty   -- the panel's empty states (set up / no prices / working)
 
+-- the game's green and red stat changes, as its own comparison shows them, for an item in your bags or bank (the
+-- game only compares with what's worn; user 2026-12-11: they were missing there). From the game's item stats: what
+-- the new item gives minus what the owned one does, in the game's own words for each stat
+local function statLabel(k)
+  local g = rawget(_G, k)
+  if type(g) == "string" and g ~= "" then return g end
+  local s = tostring(k):gsub("^ITEM_MOD_", ""):gsub("_SHORT$", ""):gsub("_", " "):lower()
+  return (s:gsub("^%l", string.upper))
+end
+local function addStatChanges(t, newLink, oldLink)
+  local gs = (C_Item and C_Item.GetItemStats) or rawget(_G, "GetItemStats")
+  if not (gs and newLink and oldLink) then return end
+  local ok1, a = pcall(gs, newLink)
+  local ok2, b = pcall(gs, oldLink)
+  if not (ok1 and ok2 and type(a) == "table" and type(b) == "table") then return end
+  local keys, seen = {}, {}
+  for k in pairs(a) do if not seen[k] then seen[k] = true; keys[#keys + 1] = k end end
+  for k in pairs(b) do if not seen[k] then seen[k] = true; keys[#keys + 1] = k end end
+  local lines = {}
+  for _, k in ipairs(keys) do
+    local d = (tonumber(a[k]) or 0) - (tonumber(b[k]) or 0)
+    if d ~= 0 then
+      local n = (d == math.floor(d)) and tostring(math.abs(d)) or ("%.1f"):format(math.abs(d))
+      lines[#lines + 1] = { label = statLabel(k), text = (d > 0 and "+" or "-") .. n .. " " .. statLabel(k), up = d > 0 }
+    end
+  end
+  if #lines == 0 then return end
+  table.sort(lines, function(x, y) return x.label < y.label end)
+  t:AddLine(" ")
+  t:AddLine(rawget(_G, "ITEM_DELTA_DESCRIPTION") or "If you replace this item, the following stat changes will occur:", 1, 1, 1, true)
+  for _, l in ipairs(lines) do
+    if l.up then t:AddLine(l.text, 0.1, 1, 0.1) else t:AddLine(l.text, 1, 0.1, 0.1) end
+  end
+end
+
 -- your best owned item, beside an upgrade's tooltip where the game would show the worn one: when the game would
--- compare (Shift held, or "always compare items" on)
+-- compare (Shift held, or "always compare items" on), and beside the panel always (user 2026-12-11)
+local CMP_HIDE = { "ShoppingTooltip2", "ShoppingTooltip3" }
+local GAME_CMP = { "ShoppingTooltip1", "ShoppingTooltip2" }
 local function ownedCompare(self)
   local t = G("ShoppingTooltip1")
   if not t then return end
   local cv = GetCVarBool and call(GetCVarBool, "alwaysCompareItems")
-  local want = cv or (IsModifiedClick and call(IsModifiedClick, "COMPAREITEMS")) or (IsShiftKeyDown and call(IsShiftKeyDown))
-  for _, n in ipairs({ "ShoppingTooltip2", "ShoppingTooltip3" }) do
+  local want = self.pwCmpForce or cv or (IsModifiedClick and call(IsModifiedClick, "COMPAREITEMS")) or (IsShiftKeyDown and call(IsShiftKeyDown))
+  for _, n in ipairs(CMP_HIDE) do
     local o = G(n)
     if o and o.IsShown and o:IsShown() then o:Hide() end
   end
@@ -111,14 +166,23 @@ local function ownedCompare(self)
     if t:IsShown() then t:Hide() end
     return
   end
-  if t.IsShown and t:IsShown() and t.pwLink == self.cmpLink and t.IsOwned and t:IsOwned(GameTooltip) then return end
+  local link, where = self.cmpLink, self.cmpWhere
+  if t.IsShown and t:IsShown() and t.pwLink == link and t.IsOwned and t:IsOwned(GameTooltip) then return end
   t:SetOwner(GameTooltip, "ANCHOR_NONE")
   t:ClearAllPoints()
   t:SetPoint("TOPLEFT", GameTooltip, "TOPRIGHT", 0, -10)
-  pcall(t.SetHyperlink, t, self.cmpLink)
-  t:AddLine(self.cmpWhere == "bank" and "Your best for this build, in your bank" or "Your best for this build, in your bags", 1, .5, .1, true)
-  t.pwLink = self.cmpLink
+  pcall(t.SetHyperlink, t, link)
+  if where == "worn" then t:AddLine("What you wear now", .7, .7, .7, true)
+  else t:AddLine(where == "bank" and "Your best for this build, in your bank" or "Your best for this build, in your bags", 1, .5, .1, true) end
+  addStatChanges(t, self.link, link)
+  t.pwLink = link
   t:Show()
+  PW.W.solidTip(t)
+  -- off the screen's right edge: on the tooltip's left instead
+  local r, sr = t.GetRight and t:GetRight(), UIParent and UIParent.GetRight and UIParent:GetRight()
+  if r and sr and r * (t:GetEffectiveScale() or 1) > sr * (UIParent:GetEffectiveScale() or 1) then
+    t:ClearAllPoints(); t:SetPoint("TOPRIGHT", GameTooltip, "TOPLEFT", 0, -10)
+  end
 end
 
 
@@ -155,60 +219,180 @@ local function placeBlock(self)
     self.tipPlacedFirst, self.tipPlacedLast, self.tipPlaced = first, last, true
   end
 end
+-- the game's own comparison, with its green and red stat changes (user 2026-12-11: ours had none), shown without Shift
+-- while hovering in the collapsed panel: "always compare items" on for the hover, put back after (and at login, in
+-- case the game closed mid-hover)
+local function forceCompare(on)
+  if on then
+    if not (GetCVarBool and call(GetCVarBool, "alwaysCompareItems")) and SetCVar then
+      pcall(SetCVar, "alwaysCompareItems", "1"); PathwayDB.cmpForced = true
+    end
+  elseif PathwayDB and PathwayDB.cmpForced then
+    if SetCVar then pcall(SetCVar, "alwaysCompareItems", "0") end
+    PathwayDB.cmpForced = nil
+  end
+end
+PW:On("PLAYER_LOGIN", function() forceCompare(false) end)
+local function solidCompare()
+  for _, n in ipairs(GAME_CMP) do
+    local t = G(n)
+    if t and t.IsShown and t:IsShown() then PW.W.solidTip(t) end
+  end
+end
+local placeExpanded   -- (below, with the tooltip placing)
 local function blockTick(self)
   placeBlock(self)
-  if self.cmpLink and GameTooltip:IsOwned(self) then ownedCompare(self) end
+  if not GameTooltip:IsOwned(self) then return end
+  PW.W.solidTip(GameTooltip)
+  if self.pwGameCmp then solidCompare() end
+  if self.cmpLink then ownedCompare(self) end
+  if self.pwExpanded then placeExpanded(self) end
 end
+
+-- where item tooltips go: to the right of the collapsed panel, or (expanded) of the table, for anything in either
+-- (user 2026-12-11: beside the expanded view too, so it doesn't cover it)
+local function tipHost(self)
+  local tf = PW.UpgradeTable and PW.UpgradeTable.Showing() and PW.UpgradeTable.Frame() or nil
+  local f = self
+  for _ = 1, 12 do
+    if not f then return nil end
+    if f == pane or (tf and f == tf) then return tf or pane end
+    f = f.GetParent and f:GetParent()
+  end
+  return nil
+end
+-- the tooltip to the right of the panel (or the table), its foot level with the top of what's hovered; elsewhere on
+-- its right
+-- expanded: the tooltip and its comparisons in a row from the item's cell, to its right if they fit on the screen, else
+-- to its left, never over the cell (user 2026-12-11: the game slid the tooltip left over the item to fit its comparison)
+local function num(v) return type(v) == "number" and v or nil end
+placeExpanded = function(self)
+  local cell = self.pwSection or (self.GetParent and self:GetParent()) or self
+  local tips = { GameTooltip }
+  for _, n in ipairs(GAME_CMP) do
+    local t = G(n)
+    if t and t.IsShown and t:IsShown() then tips[#tips + 1] = t end
+  end
+  local es = num(cell.GetEffectiveScale and cell:GetEffectiveScale()) or 1
+  local ts = num(GameTooltip.GetEffectiveScale and GameTooltip:GetEffectiveScale()) or 1
+  local right = num(cell.GetRight and cell:GetRight())
+  local screen = num(UIParent and UIParent.GetWidth and UIParent:GetWidth())
+  local need = 0
+  for _, t in ipairs(tips) do need = need + (num(t.GetWidth and t:GetWidth()) or 0) end
+  local us = num(UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
+  local toRight = not (right and screen) or right * es + need * ts <= screen * us
+  local prev = cell
+  for i, t in ipairs(tips) do
+    t:ClearAllPoints()
+    if toRight then t:SetPoint("TOPLEFT", prev, "TOPRIGHT", 0, 0) else t:SetPoint("TOPRIGHT", prev, "TOPLEFT", 0, 0) end
+    prev = t
+  end
+end
+local function besidePanel(self, host)
+  -- expanded: from the right edge of the item's own section (its cell), not a fixed place beside the view (user
+  -- 2026-12-11: the fixed place didn't work well there)
+  local tf = PW.UpgradeTable and PW.UpgradeTable.Frame()
+  self.pwExpanded = host ~= nil and host == tf
+  if self.pwExpanded then
+    GameTooltip:SetOwner(self, "ANCHOR_NONE")
+    placeExpanded(self)
+    return
+  end
+  if host then
+    GameTooltip:SetOwner(self, "ANCHOR_NONE")
+    GameTooltip:ClearAllPoints()
+    local top, ptop = self.GetTop and self:GetTop(), host.GetTop and host:GetTop()
+    local es, ps, ts = self:GetEffectiveScale() or 1, host:GetEffectiveScale() or 1, GameTooltip:GetEffectiveScale() or 1
+    if top and ptop then
+      GameTooltip:SetPoint("BOTTOMLEFT", host, "TOPRIGHT", 4, (top * es - ptop * ps) / ts)
+      return
+    end
+  end
+  GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+end
+-- an item's tooltip: the item, Pathway's block (tierLines) and its click hint (extra), what it's compared with
+-- (cmpLink: your best from the bags or bank; wornLink: what you wear, compared only in the collapsed panel). The item
+-- buttons use it, and the rows that show the same tooltip (copyTip)
+local function itemEnter(self)
+  -- in the collapsed panel: beside the panel, level with what's hovered, and always compared with what you wear
+  -- (user 2026-12-11: the Saved list's wide rows put it off to the side, clear of the panel; wanted for every hover).
+  -- What you wear: the game's own comparison (its stat changes); your best from the bags or bank: ours (cmpLink)
+  -- (the expanded view too, user 2026-12-11: only the new item showed there; on 2026-12-09 no comparison was wanted
+  -- while the tooltip covered the view, now it's beside it)
+  local host = tipHost(self)
+  local side = host ~= nil
+  local cmp = self.cmpLink
+  self.pwGameCmp = side and not cmp and self.wornLink ~= nil and self.link ~= nil
+  self.pwCmpForce = side
+  if self.pwGameCmp then forceCompare(true) end
+  besidePanel(self, host)
+  -- compared with your best owned item for this build (bags/bank): the game's own comparison would show what's
+  -- worn (user 2026-12-05: a fishing rod), so it's turned off and that item shown beside it instead
+  -- noCompare (the all-slots table, user 2026-12-09: no comparison there): the game's comparison is off, though
+  -- your best from the bags or bank (cmpLink) still shows beside it
+  if cmp or (self.noCompare and not self.pwGameCmp) then
+    self.cmpSet, self.cmp = true, GameTooltip.supportsItemComparison
+    GameTooltip.supportsItemComparison = false
+  end
+  if self.link then pcall(GameTooltip.SetHyperlink, GameTooltip, self.link) elseif self.label then GameTooltip:SetText(self.label) end
+  local first, last
+  if self.tierLines then
+    GameTooltip:AddLine(" ")   -- (room above our block)
+    first = (GameTooltip.NumLines and GameTooltip:NumLines() or 0) + 1
+    for i, l in ipairs(self.tierLines) do
+      if type(l) == "table" then GameTooltip:AddDoubleLine(l[1], l[2], 1, 1, 1, 1, 1, 1)
+      else GameTooltip:AddLine(l, 1, 1, 1) end
+    end
+    -- "Click to try it on" inside the block, as its last line (user 2026-12-07)
+    if self.extra then GameTooltip:AddLine(self.extra, .4, 1, .4, true) end
+    last = GameTooltip.NumLines and GameTooltip:NumLines() or nil
+    GameTooltip:AddLine(" ")   -- (room below it)
+  elseif self.extra then GameTooltip:AddLine(self.extra, .4, 1, .4, true) end
+  GameTooltip:Show()
+  PW.W.solidTip(GameTooltip)   -- (user 2026-12-11: solid, the text behind made it hard to read)
+  if first and last then
+    self.tipFirst, self.tipLast = first, last
+    placeBlock(self)
+  end
+  -- (Shift pressed or let go while hovering: checked each frame, only while hovered)
+  if cmp then ownedCompare(self) end
+  if self.pwGameCmp and GameTooltip_ShowCompareItem then
+    pcall(GameTooltip_ShowCompareItem, GameTooltip)
+    solidCompare()
+  end
+  if self.pwExpanded then placeExpanded(self) end
+  self:SetScript("OnUpdate", blockTick)   -- (keeps the block placed, the comparison and the solid backing up)
+end
+local function itemLeave(self)
+  self:SetScript("OnUpdate", nil)
+  -- (the setting goes back whenever we turned it on, even if a re-entered hover stopped comparing: review 2026-12-11)
+  forceCompare(false)
+  if self.pwGameCmp then
+    self.pwGameCmp = nil
+    for _, n in ipairs(GAME_CMP) do
+      local t = G(n)
+      if t and t.IsShown and t:IsShown() then t:Hide() end
+    end
+  end
+  self.tipFirst, self.tipLast, self.tipPlaced = nil, nil, nil
+  if self.cmpSet then
+    GameTooltip.supportsItemComparison = self.cmp
+    self.cmpSet, self.cmp = nil, nil
+    local t = G("ShoppingTooltip1")
+    if t and t.IsOwned and t:IsOwned(GameTooltip) then t:Hide() end
+  end
+  GameTooltip:Hide()
+end
+local TIP_KEYS = { "link", "label", "tierLines", "extra", "cmpLink", "cmpWhere", "wornLink", "noCompare" }
+local function copyTip(to, from) for _, k in ipairs(TIP_KEYS) do to[k] = from[k] end end
 
 local function itemButton(parent, size)
   local b, tmpl = tryCreate("Button", nil, parent, { "ItemButtonTemplate" })
   if not tmpl or not b.icon then b.icon = b:CreateTexture(nil, "ARTWORK"); b.icon:SetAllPoints() end
   b:SetSize(size, size)
   if b.SetScale and tmpl then b:SetScale(size / 37); b:SetSize(37, 37) end
-  b:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    -- compared with your best owned item for this build (bags/bank): the game's own comparison would show what's
-    -- worn (user 2026-12-05: a fishing rod), so it's turned off and that item shown beside it instead
-    -- noCompare (the all-slots table, user 2026-12-09: no comparison there): the game's comparison is off, though
-    -- your best from the bags or bank (cmpLink) still shows beside it
-    if self.cmpLink or self.noCompare then
-      self.cmpSet, self.cmp = true, GameTooltip.supportsItemComparison
-      GameTooltip.supportsItemComparison = false
-    end
-    if self.link then pcall(GameTooltip.SetHyperlink, GameTooltip, self.link) elseif self.label then GameTooltip:SetText(self.label) end
-    local first, last
-    if self.tierLines then
-      GameTooltip:AddLine(" ")   -- (room above our block)
-      first = (GameTooltip.NumLines and GameTooltip:NumLines() or 0) + 1
-      for i, l in ipairs(self.tierLines) do
-        if type(l) == "table" then GameTooltip:AddDoubleLine(l[1], l[2], 1, 1, 1, 1, 1, 1)
-        else GameTooltip:AddLine(l, 1, 1, 1) end
-      end
-      -- "Click to try it on" inside the block, as its last line (user 2026-12-07)
-      if self.extra then GameTooltip:AddLine(self.extra, .4, 1, .4, true) end
-      last = GameTooltip.NumLines and GameTooltip:NumLines() or nil
-      GameTooltip:AddLine(" ")   -- (room below it)
-    elseif self.extra then GameTooltip:AddLine(self.extra, .4, 1, .4, true) end
-    GameTooltip:Show()
-    if first and last then
-      self.tipFirst, self.tipLast = first, last
-      placeBlock(self)
-    end
-    -- (Shift pressed or let go while hovering: checked each frame, only while hovered)
-    if self.cmpLink then ownedCompare(self) end
-    if self.cmpLink or self.tipFirst then self:SetScript("OnUpdate", blockTick) end
-  end)
-  b:SetScript("OnLeave", function(self)
-    self:SetScript("OnUpdate", nil)
-    self.tipFirst, self.tipLast, self.tipPlaced = nil, nil, nil
-    if self.cmpSet then
-      GameTooltip.supportsItemComparison = self.cmp
-      self.cmpSet, self.cmp = nil, nil
-      local t = G("ShoppingTooltip1")
-      if t and t.IsOwned and t:IsOwned(GameTooltip) then t:Hide() end
-    end
-    GameTooltip:Hide()
-  end)
+  b:SetScript("OnEnter", itemEnter)
+  b:SetScript("OnLeave", itemLeave)
   b:SetScript("OnClick", function(self, button)
     if self.link and IsModifiedClick and IsModifiedClick("CHATLINK") and ChatEdit_InsertLink then
       local _, full = call(C_Item and C_Item.GetItemInfo or GetItemInfo, self.link)
@@ -326,7 +510,7 @@ local function actPaint(b, u)
   if on then b:LockHighlight() else b:UnlockHighlight() end
 end
 
-PW.CT = { itemButton = itemButton, ROW_BTN = ROW_BTN, actButton = actButton, actPaint = actPaint, actDo = actDo, actTip = actTip }
+PW.CT = { itemEnter = itemEnter, itemLeave = itemLeave, itemButton = itemButton, ROW_BTN = ROW_BTN, actButton = actButton, actPaint = actPaint, actDo = actDo, actTip = actTip }
 
 ---------------------------------------------------------------------------
 -- trying items on: the model wears them, the slot shows them, and the stats pane shows what they change
@@ -467,8 +651,10 @@ local function hookTip(r)
     if not (active and next(PW.preview)) then return end
     local lines = PW.StatTipLines(self.pwLabel:GetText(), self.pwValue:GetText(), cachedDelta)
     if not lines or not GameTooltip:IsShown() then return end
+    if self.pwSchoolsHidden then lines[#lines + 1] = "By school: " .. self.pwSchoolsHidden end
     GameTooltip:AddLine(" ")
-    for _, l in ipairs(lines) do GameTooltip:AddLine(l, .4, 1, .4, true) end
+    -- (the change line whole: wrapped, it split "(-54)" over two lines; user 2026-12-11 screenshot)
+    for i, l in ipairs(lines) do GameTooltip:AddLine(l, .4, 1, .4, i > 1) end
     GameTooltip:Show()
   end)
 end
@@ -492,6 +678,7 @@ local function schoolText(delta)
   return table.concat(parts, " ")
 end
 
+local function num0(v) return type(v) == "number" and v or 0 end
 local function paintRow(f)
   local label = f.pwLabel
   local key, pct
@@ -511,9 +698,23 @@ local function paintRow(f)
     deltaTexts[#deltaTexts + 1] = d
   end
   d:ClearAllPoints()
-  d:SetPoint("LEFT", label, "LEFT", (label.GetStringWidth and label:GetStringWidth() or 0) + 6, 0)
+  local lw = num0(label.GetStringWidth and label:GetStringWidth())
+  d:SetPoint("LEFT", label, "LEFT", lw + 6, 0)
   local main = v and ((v > 0 and (GREEN .. "(+") or (RED .. "(")) .. fmtNum(v) .. (pct or "") .. ")|r") or ""
-  d:SetText(main .. ((main ~= "" and extra ~= "") and " " or "") .. extra)
+  -- never over the stat's number (user 2026-12-11 screenshot: "(+14 Shadow)" ran over Spell Damage's 199): the room
+  -- is the row less its name and its number; the schools go when they don't fit (the row's tooltip lists them)
+  local room
+  local fw, vw = num0(f.GetWidth and f:GetWidth()), num0(f.pwValue and f.pwValue.GetStringWidth and f.pwValue:GetStringWidth())
+  if fw > 0 then room = fw - lw - 6 - vw - 8 end
+  if d.SetWordWrap then d:SetWordWrap(false) end
+  d:SetWidth(0)
+  local full = main .. ((main ~= "" and extra ~= "") and " " or "") .. extra
+  d:SetText(full)
+  f.pwSchoolsHidden = nil
+  if room and num0(d.GetStringWidth and d:GetStringWidth()) > room then
+    if main ~= "" and extra ~= "" then d:SetText(main); f.pwSchoolsHidden = extra end
+    if num0(d.GetStringWidth and d:GetStringWidth()) > room then d:SetWidth(math.max(room, 1)) end
+  end
   d:Show()
 end
 
@@ -649,15 +850,23 @@ local function buildPane()
   -- top row: the builds on the left, Take off all and Settings on the right
   -- the game's own buttons (2026-12-04: the classic Blizzard look)
   -- Settings and Expand in the title bar, right edge (user 2026-12-09); placed by dockTop
-  settingsBtn = PW.W.button(pane, 80, 20, "Settings")
+  -- (user 2026-12-11: a cog and an expand icon, not word buttons)
+  settingsBtn = PW.W.iconButton(pane, 18, "Interface\\Buttons\\UI-OptionsButton")
+  settingsBtn:SetText("Settings")
+  pane.settingsBtn = settingsBtn
   settingsBtn:SetPoint("TOPRIGHT", -8, -2)
   settingsBtn:SetScript("OnClick", function() PW:Toggle(1) end)
-  tip(settingsBtn, "Choose your builds", "Spec and what you'll use it for (questing, dungeons, AoE farming, raiding).")
+  tip(settingsBtn, "Settings", "Your spec, builds and weights.")
   -- every slot at once, beside the Character window (user 2026-12-09, option B of 2026-12-07)
   -- (user 2026-12-09: says "Expand"; "Collapse" while it's open). Only when UpgradeTable.lua is loaded: the GitHub
   -- main branch leaves it out until it's finished (spec/DEV.md, test and main branches)
   if PW.UpgradeTable then
-    pane.allBtn = PW.W.button(pane, 80, 20, "Expand")
+    pane.allBtn = PW.W.iconButton(pane, 24, "Interface\\Buttons\\UI-Panel-BiggerButton-Up", "Interface\\Buttons\\UI-Panel-BiggerButton-Down",
+      function(t)
+        if t == "Collapse" then return "Interface\\Buttons\\UI-Panel-SmallerButton-Up", "Interface\\Buttons\\UI-Panel-SmallerButton-Down" end
+        return "Interface\\Buttons\\UI-Panel-BiggerButton-Up", "Interface\\Buttons\\UI-Panel-BiggerButton-Down"
+      end)
+    pane.allBtn:SetText("Expand")
     pane.allBtn:SetPoint("RIGHT", settingsBtn, "LEFT", -4, 0)
     pane.allBtn:SetScript("OnClick", function() PW.UpgradeTable.Toggle() end)
     -- greyed while there's no room beside the Character window, its tooltip saying why (user 2026-12-10: not a chat line)
@@ -670,15 +879,47 @@ local function buildPane()
           .. "(Professions, for example) and it can open"
           .. (PathwayDB.tableOpen and "; it comes back by itself." or "."), .9, .9, .9, true)
       else
+        -- (user 2026-12-11: short; the panel shows every slot too now)
         local open = PW.UpgradeTable.Showing()
-        GameTooltip:SetText(open and "Back to the panel" or "Every slot at once")
-        GameTooltip:AddLine(open and "Closes the table beside the Character window."
-          or "A table beside the Character window: each slot's best upgrade from the Auction House, vendors, quests and drops.", .9, .9, .9, true)
+        GameTooltip:SetText(open and "Collapse" or "Expanded view")
+        GameTooltip:AddLine(open and "Back to the compact panel." or "A bigger view beside the Character window.", .9, .9, .9, true)
       end
       GameTooltip:Show()
     end)
     pane.allBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   end
+  -- Debug (user 2026-12-11, for testing with a friend): a menu to switch the panel's view. View 1: the Best page;
+  -- View 2: the strip of slot buttons, as before 0.39.57
+  pane.debugBtn = PW.W.button(pane, 56, 18, "Debug")
+  if pane.debugBtn.SetNormalFontObject then pcall(pane.debugBtn.SetNormalFontObject, pane.debugBtn, "GameFontNormalSmall"); pcall(pane.debugBtn.SetHighlightFontObject, pane.debugBtn, "GameFontHighlightSmall") end
+  pane.debugBtn:SetScript("OnClick", function(self)
+    local v = PW.PanelLayout()
+    local function pick(n) return function() PathwayDB.panelLayout = n; PW.charSel = nil; PW:PaintCharacterTab() end end
+    local items = {
+      { header = "Panel view" },
+      { text = "View 1: Best page", radio = true, checked = v == 1, onClick = pick(1),
+        tip = "Each slot's top pick on one page, the best buy today in green. Click a slot's name for all its options." },
+      { text = "View 2: Slot buttons", radio = true, checked = v == 2, onClick = pick(2),
+        tip = "The old way: a button for each slot with an upgrade, its options below." },
+    }
+    -- View 1's look, to compare in game (user 2026-12-11)
+    items[#items + 1] = { header = "View 1: see-more mark" }
+    -- which side of the slot's name, for every mark below (user 2026-12-11)
+    for _, side in ipairs({ { "left", "Left of the name" }, { "right", "Right of the name" } }) do
+      items[#items + 1] = { text = side[2], box = true, checked = PW.SeeMoreSide() == side[1],
+        onClick = function() PathwayDB.dbgSeeSide = side[1]; PW:PaintCharacterTab() end }
+    end
+    for i, o in ipairs(PW.SEE_MORE) do
+      items[#items + 1] = { text = o.text, radio = true, checked = (PathwayDB.dbgSeeMore or 1) == i,
+        onClick = function() PathwayDB.dbgSeeMore = i; PW:PaintCharacterTab() end }
+    end
+    items[#items + 1] = { header = "View 1: star" }
+    for _, o in ipairs(PW.STAR_SPOTS) do
+      items[#items + 1] = { text = o.text, radio = true, checked = PW.StarSpot() == o.key,
+        onClick = function() PathwayDB.dbgStar = o.key; PW:PaintCharacterTab() end }
+    end
+    PW.W.menu(self, items)
+  end)
   resetBtn = PW.W.button(pane, 100, 22, "Take off all")
   resetBtn:SetPoint("TOPRIGHT", -12, -30)
   -- everything being tried on, onto the shopping list
@@ -703,45 +944,62 @@ local function buildPane()
   -- buttons with "> ... <" round the chosen one)
   for i = 1, 4 do
     local b = PW.W.tab(pane, "")
-    b:SetScript("OnClick", function() PW.setIndex = i; PW.panelView = nil; PW:PaintCharacterTab() end)
+    b:SetScript("OnClick", function()
+      -- (the tab you're on again: back to its Best page)
+      if PW.setIndex == i and PW.panelView == nil then PW.charSel = nil end
+      PW.setIndex = i; PW.panelView = nil; PW:PaintCharacterTab()
+    end)
+    -- (user 2026-12-11: just "Dungeon Arcane Build" and where to change it)
     b:SetScript("OnEnter", function(self)
       if not self.set then return end
-      GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:SetText(self.set.title)
       local bd = self.set.build
-      if bd and bd.priority then GameTooltip:AddLine(bd.priority, .9, .9, .9, true) end
+      local act = bd and bd.activity
+      GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+      GameTooltip:SetText(((act and (act.tipName or act.short)) or "") .. " " .. ((bd and bd.spec and bd.spec.name) or "") .. " Build")
+      GameTooltip:AddLine("Click Settings to modify weights.", .9, .9, .9, true)
       GameTooltip:Show()
     end)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
     buildBtns[i] = b
   end
   -- the Saved tab, after the builds (user 2026-12-09): what you starred, with how each stands now
-  pane.savedTab = PW.W.tab(pane, "Saved")
+  -- (user 2026-12-11: Saved and Preview flat, so they don't look like the build tabs: they do something else)
+  pane.savedTab = PW.W.flatTab(pane, "Saved")
   pane.savedTab:SetScript("OnClick", function() PW.panelView = "saved"; PW:PaintCharacterTab() end)
   pane.savedTab:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:SetText("Saved for later")
-    GameTooltip:AddLine("Upgrades you've starred, kept with their price and where they're from, even after they sell on the Auction House.", .9, .9, .9, true)
-    GameTooltip:AddLine("Each shows how it stands now: still an upgrade, gone from the Auction House (with the last price seen), or bettered by your gear. After a scan, chat says when one is back.", .9, .9, .9, true)
-    GameTooltip:AddLine("Hover any upgrade and click the star on its icon to save it.", .7, .7, .7, true)
+    -- (user 2026-12-11: cut right down)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:SetText("Saved")
+    GameTooltip:AddLine("Items you've starred.", .9, .9, .9, true)
     GameTooltip:Show()
   end)
   pane.savedTab:SetScript("OnLeave", function() GameTooltip:Hide() end)
   -- the Preview tab, beside Saved (user 2026-12-09): what you're trying on, as the expanded view's panel shows it
   if PW.UpgradeTable then
-    pane.previewTab = PW.W.tab(pane, "Preview")
+    pane.previewTab = PW.W.flatTab(pane, "Preview")
     pane.previewTab:SetScript("OnClick", function() PW.panelView = "preview"; PW:PaintCharacterTab() end)
     pane.previewTab:SetScript("OnEnter", function(self)
       GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:SetText("Preview")
-      GameTooltip:AddLine("What you're trying on: how much better it all makes your gear, what it costs of your gold, each item in detail, and the items by where they come from, with buttons to list or map them all.", .9, .9, .9, true)
-      GameTooltip:AddLine("Click an upgrade to try it on; the \"-\" by an item takes it off.", .7, .7, .7, true)
+      GameTooltip:AddLine("What you're trying on.", .9, .9, .9, true)
       GameTooltip:Show()
     end)
     pane.previewTab:SetScript("OnLeave", function() GameTooltip:Hide() end)
   end
-  -- the slot strip (an icon per slot with an upgrade), the chosen slot's name and what you wear there, then its
-  -- options in two columns of three
+  -- (user 2026-12-11: the strip of slot buttons went, too many buttons and tooltips; the Best page lists each slot's
+  -- top pick instead, and a slot opens from there or from its slot on the Character window)
+  -- a slot's page: Back to the Best page, the slot's name, then its options in two columns of three
+  pane.back = PW.W.button(pane, 70, 20, "< Best")
+  pane.back:SetPoint("TOPLEFT", pane, "TOPLEFT", 14, -59)
+  pane.back:SetScript("OnClick", function() PW.charSel = nil; PW:PaintCharacterTab() end)
+  pane.back:Hide()
+  title = text(pane, "GameFontNormal"); title:SetPoint("LEFT", pane.back, "RIGHT", 10, 0)
+  -- View 2: the strip of slot buttons (as before 0.39.57)
   pane.strip = CreateFrame("Frame", nil, pane)
   pane.strip:SetPoint("TOPLEFT", pane, "TOPLEFT", 14, -59); pane.strip:SetSize(1, 24)
-  title = text(pane, "GameFontNormal"); title:SetPoint("LEFT", pane.strip, "RIGHT", 10, 0)
+  -- the Best page: each slot's top pick on one page (user 2026-12-11)
+  pane.best = CreateFrame("Frame", nil, pane)
+  -- (user 2026-12-11: from -64, the top rows clipped the header at -58)
+  pane.best:SetPoint("TOPLEFT", pane, "TOPLEFT", 12, -64); pane.best:SetPoint("BOTTOMRIGHT", pane, "BOTTOMRIGHT", -12, 28)
+  pane.best:Hide()
   now = text(pane, "GameFontDisableSmall"); now:SetPoint("LEFT", title, "RIGHT", 8, 0); now:SetPoint("RIGHT", pane, "RIGHT", -14, 0)
   for i = 1, 6 do
     local r = CreateFrame("Frame", nil, pane)
@@ -800,6 +1058,9 @@ local function buildPane()
     -- the name across the top up to the arrows; the price under it, left of the button
     r.name = text(r, "GameFontHighlightSmall"); r.name:SetPoint("TOPLEFT", 46, -7); r.name:SetPoint("RIGHT", r.arrows, "LEFT", -6, 0)
     r.price = text(r, "GameFontHighlightSmall"); r.price:SetPoint("BOTTOMLEFT", 46, 8); r.price:SetPoint("RIGHT", r.list, "LEFT", -6, 0)
+    -- hovering anywhere on the row shows the item, as the Saved list does (user 2026-12-11)
+    r:SetScript("OnEnter", function(self) copyTip(self, self.icon); itemEnter(self) end)
+    r:SetScript("OnLeave", itemLeave)
     -- Saved for later: a star on the icon's top right (the rank is on its top left)
     r.star = PW.Saved.Star(r, r.icon, "TOPRIGHT", 5, 5, function() return r.u, r.slot, r.set end, { r, r.icon })
     optRows[i] = r
@@ -876,7 +1137,7 @@ function dockTop(host)
     local f = tbl(host[k])
     if f and f.GetFrameLevel then lvl = math.max(lvl, (f:GetFrameLevel() or 0) + 3) end
   end
-  for _, b in ipairs({ settingsBtn, pane.allBtn, resetBtn, pane.listAll, pane.savedTab, pane.previewTab or false, unpack(buildBtns) }) do
+  for _, b in ipairs({ settingsBtn, pane.allBtn, pane.debugBtn, resetBtn, pane.listAll, pane.savedTab, pane.previewTab or false, unpack(buildBtns) }) do
     if b then
       b:SetParent(host)
       -- (on the expanded view's layer, under other windows, or back on the panel's)
@@ -886,8 +1147,9 @@ function dockTop(host)
   end
   -- Settings and Expand/Collapse in the title bar's right end (left of the expanded view's close button); Take off
   -- all on the tab row's right
-  settingsBtn:ClearAllPoints(); settingsBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", host == pane and -8 or -30, -2)
-  if pane.allBtn then pane.allBtn:ClearAllPoints(); pane.allBtn:SetPoint("RIGHT", settingsBtn, "LEFT", -4, 0) end
+  settingsBtn:ClearAllPoints(); settingsBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", host == pane and -8 or -30, -3)
+  if pane.allBtn then pane.allBtn:ClearAllPoints(); pane.allBtn:SetPoint("RIGHT", settingsBtn, "LEFT", -2, 0) end
+  pane.debugBtn:ClearAllPoints(); pane.debugBtn:SetPoint("RIGHT", pane.allBtn or settingsBtn, "LEFT", -6, 0)
 end
 PW.CT.TopHost = function() return topHost or pane end   -- (for tests)
 
@@ -898,7 +1160,7 @@ local function layoutBuildButtons(n)
   if w < 300 then w = 640 end
   -- Saved on its own at the right end, small; Take off all and List tried-on just left of it
   local st = pane.savedTab
-  local y = function(b) return b.pwTmpl and -24 or -30 end
+  local y = function(b) return b.pwFlat and -34 or (b.pwTmpl and -24 or -30) end
   st:ClearAllPoints(); st:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, y(st))
   PW.W.setTabText(st, st.pwLabel or st:GetText(), SAVED_TAB_W)
   local right = SAVED_TAB_W + 8
@@ -954,6 +1216,8 @@ local function buildCover(slot, slotButton)
   c:SetScript("OnClick", function(self, button)
     if button == "RightButton" and PW.preview[self.slot] then PW:TryOn(self.slot, nil) return end
     PW.charSel = self.slot
+    -- expanded: the table opens that slot too, straight from another one (user 2026-12-11: took two clicks)
+    if PW.UpgradeTable then PW.UpgradeTable.SelectSlot(self.slot) end
     PW:PaintCharacterTab()
   end)
   -- the item you're wearing, without the "Equipped" comparison next to it (it would compare the item with itself);
@@ -1005,12 +1269,17 @@ local fader, slotsFaded
 -- what fades: each slot button, our cover on it, and anything else drawn on the slot (user 2026-12-09 screenshot: the
 -- slots' frames and our arrows stayed; Forever draws its own slot frame beside the button): a frame or texture of the
 -- slot's parent or grandparent whose middle is on the slot's and that is about its size
-local function onSlot(r, cx, cy, w)
-  if not (r and r.GetCenter and r.GetWidth) then return false end
+local function onSlotRaw(r, cx, cy, w)
   local x, y = r:GetCenter()
   local rw = r:GetWidth()
   if not (x and y and rw and rw > 0) then return false end
   return math.abs(x - cx) <= 6 and math.abs(y - cy) <= 6 and rw <= w * 2 and rw >= w * 0.6
+end
+local function onSlot(r, cx, cy, w)
+  if not (r and r.GetCenter and r.GetWidth) then return false end
+  -- (pcall: some of the game's frames give "secret" numbers that can't be compared; 2026-12-11 saved error)
+  local ok, hit = pcall(onSlotRaw, r, cx, cy, w)
+  return ok and hit or false
 end
 -- everything drawn in the Character window, frames and textures (not inside the slot buttons, ours or the model):
 -- where Forever's own slot frames are found (user 2026-12-09: not beside the buttons, so the whole window is looked at)
@@ -1379,6 +1648,35 @@ local function sideColumn(all)
   table.sort(found, function(a, b) return a:GetTop() > b:GetTop() end)
   return found
 end
+-- while the expanded view is behind another window (UpgradeTable's LOW layer), the window's side column (Forever's
+-- Reputation, Skills, PvP... tabs, and ours) would draw over it (user 2026-12-11): they go to the same layer under it,
+-- and back as they were once it's in front or closed. Not in combat for a protected one.
+local sideWas = {}
+function PW.CT.SideBehind(on)
+  if on then
+    if next(sideWas) then return end   -- (already under it: no new search through every frame on each click)
+    local list = {}
+    pcall(function() list = sideColumn() end)
+    if sideTab then list[#list + 1] = sideTab end
+    local tf = PW.UpgradeTable and PW.UpgradeTable.Frame()
+    local lvl = tf and tf.GetFrameLevel and math.max(1, (tf:GetFrameLevel() or 2) - 1) or 1
+    for _, k in ipairs(list) do
+      local locked = InCombatLockdown and InCombatLockdown() and k.IsProtected and k:IsProtected()
+      if not locked and not sideWas[k] and k.GetFrameStrata then
+        sideWas[k] = { k:GetFrameStrata(), k:GetFrameLevel() }
+        pcall(k.SetFrameStrata, k, "LOW"); pcall(k.SetFrameLevel, k, lvl)
+      end
+    end
+  else
+    for k, was in pairs(sideWas) do
+      local locked = InCombatLockdown and InCombatLockdown() and k.IsProtected and k:IsProtected()
+      if not locked then
+        pcall(k.SetFrameStrata, k, was[1]); pcall(k.SetFrameLevel, k, was[2])
+        sideWas[k] = nil
+      end
+    end
+  end
+end
 local function placeSide()
   if not sideTab then return end
   -- found once, then kept while it's still shown at the edge (looking through every frame costs a few ms)
@@ -1461,7 +1759,7 @@ local function ensure()
     if pd and not pd:IsVisible() and type(ToggleCharacter) == "function" then pcall(ToggleCharacter, "PaperDollFrame") end
     local ok, err = pcall(setActive, true)
     if not ok then
-      PW:Print("the Upgrades tab hit an error (saved for Claude): " .. tostring(err))
+      PW:Print("the Upgrades tab hit an error (kept in Pathway's saved data): " .. tostring(err))
       PathwayDB.tabError = { at = time(), err = tostring(err) }
     end
     syncSide()
@@ -1574,6 +1872,7 @@ PW:On("ADDON_LOADED", function(name) if name == "Pathway" then ensure() end end)
 ---------------------------------------------------------------------------
 -- painting
 ---------------------------------------------------------------------------
+-- View 2 (Debug menu): the strip, as before 0.39.57
 -- a slot on the panel's strip: a small game button with the slot's name (2026-12-04: names, not icons); the
 -- chosen one stays lit. Placed by the paint, as the widths follow the names.
 local stripTextW = {}   -- each slot name's width on the strip, measured once at full size
@@ -1587,9 +1886,24 @@ stripButton = function(i)
   b.arrows:SetPoint("RIGHT", b, "RIGHT", -5, 0)
   b:SetScript("OnClick", function(self) PW.charSel = self.slot; PW:PaintCharacterTab() end)
   -- a green border when the slot's best is a Big upgrade you can get and afford now (user 2026-12-09)
-  b.glow = PW.W.border(b, 2)
-  b.glow:SetPoint("TOPLEFT", -2, 2); b.glow:SetPoint("BOTTOMRIGHT", 2, -2)
-  b.glow:SetColor(0.25, 1, 0.25, 0.9)
+  -- (user 2026-12-11: drawn with the button's own highlight art in green, so it follows the button's rounded edge;
+  -- it was a square box around it)
+  b.glow = b:CreateTexture(nil, "OVERLAY")
+  local hl = b.GetHighlightTexture and b:GetHighlightTexture()
+  local file = hl and hl.GetTexture and hl:GetTexture()
+  if type(file) ~= "string" and type(file) ~= "number" then file = nil end
+  if file then
+    b.glow:SetTexture(file)
+    local c = { hl:GetTexCoord() }
+    if #c == 8 then b.glow:SetTexCoord(c[1], c[7], c[2], c[8])
+    elseif #c == 4 then b.glow:SetTexCoord(c[1], c[2], c[3], c[4]) end
+  else
+    b.glow:SetTexture("Interface\\Buttons\\UI-Panel-Button-Highlight")
+    b.glow:SetTexCoord(0, 0.625, 0, 0.6875)
+  end
+  b.glow:SetAllPoints(b)
+  b.glow:SetBlendMode("ADD")
+  b.glow:SetVertexColor(0.2, 1, 0.2, 1)
   b.glow:Hide()
   b:SetScript("OnEnter", function(self)
     local e = self.e
@@ -1607,7 +1921,150 @@ stripButton = function(i)
   return b
 end
 
-function PW:PaintCharacterTab()
+-- a row on the Best page (user 2026-12-11): the slot, its top pick's icon and name, +%, price and one icon button.
+-- Clicking the row (name or icon) tries it on, again takes it off, as the Saved and Preview lists do; only the slot's
+-- name, gold with an arrow, opens the slot's page (user 2026-12-11). Hovering the row shows the item.
+local BEST_H = 21
+bestRow = function(i)
+  if bestRows[i] then return bestRows[i] end
+  local f = CreateFrame("Frame", nil, pane.best)
+  f:SetHeight(BEST_H - 1)
+  f.bg = f:CreateTexture(nil, "BACKGROUND"); f.bg:SetAllPoints(); f.bg:SetColorTexture(1, 1, 1, 0.04)
+  -- the best buy today: a green edge (user 2026-12-11)
+  f.edge = PW.W.border(f, 1, "OVERLAY"); f.edge:SetAllPoints(); f.edge:SetColor(0.3, 1, 0.3, 1); f.edge:Hide()
+  -- the slot's name: a link to its page (gold, an arrow after it, white on hover)
+  f.slotBtn = CreateFrame("Button", nil, f)
+  f.slotBtn:SetPoint("TOPLEFT", 0, 0); f.slotBtn:SetPoint("BOTTOMLEFT", 0, 0); f.slotBtn:SetWidth(76)
+  f.slotName = text(f.slotBtn, "GameFontNormalSmall"); f.slotName:SetPoint("LEFT", 4, 0)
+  f.slotArrow = f.slotBtn:CreateTexture(nil, "ARTWORK"); f.slotArrow:SetSize(10, 10)
+  f.slotArrow:SetTexture("Interface\\ChatFrame\\ChatFrameExpandArrow")
+  f.slotArrow:SetPoint("LEFT", f.slotName, "RIGHT", 2, 0)
+  f.slotBtn.hl = f.slotBtn:CreateTexture(nil, "HIGHLIGHT"); f.slotBtn.hl:SetAllPoints(); f.slotBtn.hl:SetColorTexture(1, 0.82, 0, 0.12)
+  f.slotBtn:SetScript("OnEnter", function() f.slotName:SetTextColor(1, 1, 1) end)
+  f.slotBtn:SetScript("OnLeave", function() f.slotName:SetTextColor(1, 0.82, 0) end)
+  f.slotBtn:SetScript("OnClick", function() if f.slot then PW.charSel = f.slot; PW:PaintCharacterTab() end end)
+  f.icon = itemButton(f, 18); f.icon:SetPoint("LEFT", 74, 0)
+  local function pick()
+    if not f.u then return end
+    local p = PW.preview[f.slot]
+    PW:TryOn(f.slot, not (p and p.key == f.u.key) and f.u or nil)
+    -- its tooltip says so straight away
+    for _, o in ipairs({ f, f.icon }) do
+      if GameTooltip:IsOwned(o) then
+        if o == f then copyTip(f, f.icon) end
+        itemEnter(o)
+      end
+    end
+  end
+  f.icon.onPick = pick
+  f.act = CreateFrame("Button", nil, f)
+  f.act:SetSize(14, 14); f.act:SetPoint("RIGHT", -4, 0)
+  f.act.icon = f.act:CreateTexture(nil, "ARTWORK"); f.act.icon:SetAllPoints()
+  f.act.hl = f.act:CreateTexture(nil, "HIGHLIGHT"); f.act.hl:SetAllPoints()
+  f.act.hl:SetTexture("Interface\\Buttons\\ButtonHilight-Square"); f.act.hl:SetBlendMode("ADD")
+  f.act:SetScript("OnClick", function() actDo(f.u); PW:PaintCharacterTab() end)
+  f.act:SetScript("OnEnter", function(self) actTip(self, f.u) end)
+  f.act:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  f.price = text(f, "GameFontHighlightSmall", "RIGHT"); f.price:SetPoint("RIGHT", f.act, "LEFT", -6, 0); f.price:SetWidth(70)
+  f.pct = text(f, "GameFontNormalSmall", "RIGHT"); f.pct:SetPoint("RIGHT", f.price, "LEFT", -4, 0); f.pct:SetWidth(42)
+  f.name = text(f, "GameFontHighlightSmall"); f.name:SetPoint("LEFT", f.icon, "RIGHT", 5, 0); f.name:SetPoint("RIGHT", f.pct, "LEFT", -4, 0)
+  f:EnableMouse(true)
+  f:SetScript("OnMouseUp", pick)
+  -- the part a click tries on, lit yellow while hovered, from the icon to the end of the price, as the slot's name
+  -- is (user 2026-12-11: so it's clear clicking there tries it on and off); not the star or the AH/waypoint icon
+  f.hover = f:CreateTexture(nil, "BACKGROUND", nil, 1)
+  f.hover:SetColorTexture(1, 0.82, 0, 0.12)
+  f.hover:SetPoint("TOP", f, "TOP", 0, 0); f.hover:SetPoint("BOTTOM", f, "BOTTOM", 0, 0)
+  f.hover:SetPoint("LEFT", f.icon, "LEFT", -2, 0); f.hover:SetPoint("RIGHT", f.price, "RIGHT", 2, 0)
+  f.hover:Hide()
+  f:SetScript("OnEnter", function(self) f.hover:Show(); copyTip(self, self.icon); itemEnter(self) end)
+  f:SetScript("OnLeave", function(self) f.hover:Hide(); itemLeave(self) end)
+  f.icon:HookScript("OnEnter", function() f.hover:Show() end)
+  f.icon:HookScript("OnLeave", function() f.hover:Hide() end)
+  -- Saved for later: a star left of the item, or on its icon's corner (Debug menu, user 2026-12-11)
+  local function get() return f.u, f.slot, f.set end
+  f.starLeft = PW.Saved.Star(f, f, "LEFT", 78, 0, get, { f, f.icon })
+  f.starIcon = PW.Saved.Star(f, f.icon, "TOPRIGHT", 6, 6, get, { f, f.icon })
+  bestRows[i] = f
+  return f
+end
+
+-- the best buy today: of each slot's top pick, one you can have and afford now, the biggest +%; the cheaper on a tie
+local function bestBuy(withUps)
+  local top
+  for _, e in ipairs(withUps) do
+    if e.ok then
+      local p, tp = e.best.pct or 0, top and (top.best.pct or 0)
+      if not top or p > tp or (p == tp and (e.best.price or 0) < (top.best.price or 0)) then top = e end
+    end
+  end
+  return top
+end
+PW.CT.BestBuy = bestBuy   -- (for tests)
+
+-- what you're trying on, under the panel
+local function tryNote(n, cost)
+  return GREEN .. "Trying on " .. n .. (n == 1 and " item" or " items") .. "|r (" .. money(cost) .. "). "
+    .. "Right-click a slot to take one off."
+end
+local function paintBest(res, set, withUps)
+  local w = (pane.best.GetWidth and pane.best:GetWidth() or 0)
+  if not w or w < 100 then w = 616 end
+  local colW = math.floor((w - 6) / 2)
+  local perCol = math.max(1, math.ceil(#withUps / 2))
+  local top = bestBuy(withUps)
+  local sm, spot = PW.SeeMore(), PW.StarSpot()   -- (the Debug menu's looks, read once)
+  local onLeft = PW.SeeMoreSide() == "left"
+  for i, e in ipairs(withUps) do
+    local f = bestRow(i)
+    local u = e.best
+    f.u, f.slot, f.e, f.set = u, e.slot, e, set
+    local col, line = math.floor((i - 1) / perCol), (i - 1) % perCol
+    f:ClearAllPoints()
+    f:SetPoint("TOPLEFT", pane.best, "TOPLEFT", col * (colW + 6), -line * BEST_H)
+    f:SetWidth(colW)
+    -- the see-more mark and the star's spot (Debug menu)
+    local label = SLOT_LABEL[e.slot] or ""
+    f.slotName:SetText(sm.tex and label or (onLeft and ("» " .. label) or (label .. " »")))
+    f.slotArrow:SetShown(sm.tex ~= nil)
+    if sm.tex then f.slotArrow:SetTexture(sm.tex); f.slotArrow:SetSize(sm.size, sm.size) end
+    f.slotArrow:ClearAllPoints(); f.slotName:ClearAllPoints()
+    if onLeft and sm.tex then
+      f.slotArrow:SetPoint("LEFT", f.slotBtn, "LEFT", 2, 0)
+      f.slotName:SetPoint("LEFT", f.slotArrow, "RIGHT", 2, 0)
+    else
+      f.slotName:SetPoint("LEFT", f.slotBtn, "LEFT", 4, 0)
+      f.slotArrow:SetPoint("LEFT", f.slotName, "RIGHT", 2, 0)
+    end
+    f.starLeft.off, f.starIcon.off = spot ~= "left", spot ~= "icon"
+    f.starLeft.Refresh(false); f.starIcon.Refresh(false)
+    f.icon:ClearAllPoints(); f.icon:SetPoint("LEFT", spot == "left" and 98 or 80, 0)
+    f.icon.link = u.d.link
+    local p = PW.preview[e.slot]
+    local tried = p and p.key == u.key
+    f.icon.extra = tried and "Trying this on. Click to take it off." or "Click to try it on."
+    if SetItemButtonTexture then pcall(SetItemButtonTexture, f.icon, u.d.icon or 134400) elseif f.icon.icon then f.icon.icon:SetTexture(u.d.icon or 134400) end
+    if SetItemButtonQuality then pcall(SetItemButtonQuality, f.icon, u.d.q, u.d.link) end
+    local info = PW.UpgradeInfo(u, res, set, e.row)
+    f.icon.tierLines = info.lines
+    PW.W.setCompare(f.icon, e.row)
+    f.slotName:SetTextColor(1, 0.82, 0)
+    setFit(f.name, qualityHex(u.d.q) .. u.d.name .. "|r")
+    f.pct:SetText(PW.W.pctText(u, info.ok))
+    setFit(f.price, u.now and info.price or (RED .. "Lvl " .. info.needLvl .. "|r"))
+    local on = u.src and PW.Pins.Has(u.key) or (not u.src and PW.Shop.Has(u.key))
+    f.act.icon:SetTexture(on and PW.W.TICK or (u.src and PW.W.DIAMOND or PW.W.LIST_ICON))
+    f.bg:SetColorTexture(tried and 0.2 or 1, 1, tried and 0.2 or 1, tried and 0.15 or 0.04)
+    f.isBest = e == top
+    f.edge:SetShown(f.isBest)
+    f:SetAlpha(u.now and 1 or 0.7)
+    f:Show()
+  end
+  for i = #withUps + 1, #bestRows do bestRows[i]:Hide() end
+  return top
+end
+
+local function paintTab()
   if not (pane and active and pane:IsShown()) then return end
   local res = PW.result
   -- while a new list is worked out, the last finished one stays on screen (no "Working out upgrades..." flash)
@@ -1666,7 +2123,7 @@ function PW:PaintCharacterTab()
   empty:SetShown(message ~= nil)
   title:SetShown(message == nil); now:SetShown(message == nil); note:SetShown(message == nil)
   -- which slots have an upgrade, and the best one for each (affordable now first): its gain on the slot itself and
-  -- on the slot strip in the panel
+  -- its row on the Best page
   local firstUp, withUps = nil, {}
   for _, sl in ipairs(SLOTS) do
     local slot = sl[1]
@@ -1734,91 +2191,133 @@ function PW:PaintCharacterTab()
   local previewView = PW.UpgradeTable ~= nil and not message and (view == "preview" or expanded)
   if PW.UpgradeTable then PW.UpgradeTable.PaintPanel(pane, res, set, previewView, not expanded) end
   pane.savedList:SetShown(savedView)
-  if savedView then
-    empty:Hide()
+  local function clearSlotPage()
     title:SetText(""); now:SetText(""); note:SetText("")
     for _, r in ipairs(optRows) do r:Hide() end
-    for _, b in ipairs(stripBtns) do b:Hide() end
+    pane.back:Hide(); pane.best:Hide(); pane.strip:Hide()
+  end
+  if savedView then
+    empty:Hide()
+    clearSlotPage()
     for _, c in pairs(covers) do c.sel:Hide() end
     pane.savedList.Paint()
     return
   end
   if previewView then
     empty:Hide()
-    title:SetText(""); now:SetText(""); note:SetText("")
-    for _, r in ipairs(optRows) do r:Hide() end
-    for _, b in ipairs(stripBtns) do b:Hide() end
+    clearSlotPage()
     for _, c in pairs(covers) do c.sel:Hide() end   -- no slot is "picked" here
     return
   end
   if message then
-    title:SetText(""); now:SetText(""); note:SetText("")
-    for _, r in ipairs(optRows) do r:Hide() end
-    for _, b in ipairs(stripBtns) do b:Hide() end
+    clearSlotPage()
     return
   end
-  local sel = PW.charSel
-  -- no slot picked yet: open on the best upgrade (2026-12-04: a "Pick a slot" prompt with an empty panel looked
-  -- like nothing had loaded)
-  if not sel or not SLOT_GROUP[sel] then sel = firstUp or 1 end
-  PW.charShown = sel   -- (the expanded view lights it in All)
-  for slot, c in pairs(covers) do c.sel:SetShown(slot == sel) end
-  -- the slot strip: one icon per slot with an upgrade; the chosen one lit
-  -- (each name measured once, at full size: measured while the strip was shrunk, the width came back a little
-  -- different, so every redraw picked another size; user 2026-12-09: clicking a star made the names grow and shrink)
-  pane.strip:SetScale(1)
-  local avail = (pane:GetWidth() or 0) - 28
-  local x, line, widest = 0, 0, 0
-  for i, e in ipairs(withUps) do
-    local b = stripButton(i)
-    b.slot, b.e = e.slot, e
-    local label = SLOT_LABEL[e.slot]
-    b:SetText(label)
-    local tw = stripTextW[label]
-    if not tw then
-      local fs = b.GetFontString and b:GetFontString()
-      tw = fs and fs.GetStringWidth and fs:GetStringWidth() or 0
-      if not tw or tw <= 0 then tw = #label * 6 else stripTextW[label] = tw end
+  local sel
+  if PW.PanelLayout() == 2 then
+    sel = PW.charSel
+    pane.back:Hide(); pane.best:Hide(); pane.strip:Show()
+    title:ClearAllPoints(); title:SetPoint("LEFT", pane.strip, "RIGHT", 10, 0)
+    -- no slot picked yet: open on the best upgrade (2026-12-04: a "Pick a slot" prompt with an empty panel looked
+    -- like nothing had loaded)
+    if not sel or not SLOT_GROUP[sel] then sel = firstUp or 1 end
+    PW.charShown = sel   -- (the expanded view lights it in All)
+    for slot, c in pairs(covers) do c.sel:SetShown(slot == sel) end
+    -- the slot strip: one icon per slot with an upgrade; the chosen one lit
+    -- (each name measured once, at full size: measured while the strip was shrunk, the width came back a little
+    -- different, so every redraw picked another size; user 2026-12-09: clicking a star made the names grow and shrink)
+    pane.strip:SetScale(1)
+    local avail = (pane:GetWidth() or 0) - 28
+    local x, line, widest = 0, 0, 0
+    for i, e in ipairs(withUps) do
+      local b = stripButton(i)
+      b.slot, b.e = e.slot, e
+      local label = SLOT_LABEL[e.slot]
+      b:SetText(label)
+      local tw = stripTextW[label]
+      if not tw then
+        local fs = b.GetFontString and b:GetFontString()
+        tw = fs and fs.GetStringWidth and fs:GetStringWidth() or 0
+        if not tw or tw <= 0 then tw = #label * 6 else stripTextW[label] = tw end
+      end
+      -- the name, then the best upgrade's arrows (user 2026-12-09: bigger buttons with the arrows, a second row when
+      -- they don't fit on one; 2026-12-04 the arrows had made a one-row strip shrink and its text too small)
+      local n = e.tier and e.tier.n or 0
+      PW.W.setArrows(b.arrows, n, e.ok)
+      b.arrows:SetShown(n > 0)
+      local aw = n > 0 and (n * (STRIP_ARROW - 2) + 2 + 4) or 0
+      if b.GetFontString then
+        local fs = b:GetFontString()
+        if fs and fs.ClearAllPoints then fs:ClearAllPoints(); fs:SetPoint("LEFT", b, "LEFT", 7, 0) end
+      end
+      local w = math.floor(tw + 14 + aw)
+      b:SetSize(w, STRIP_H)
+      if x > 0 and avail > 0 and x + w > avail and line == 0 then x, line = 0, 1 end   -- (two rows at most)
+      b:ClearAllPoints(); b:SetPoint("TOPLEFT", pane.strip, "TOPLEFT", x, -line * (STRIP_H + STRIP_GAP))
+      x = x + w + 3
+      widest = math.max(widest, x - 3)
+      if e.slot == sel then b:LockHighlight() else b:UnlockHighlight() end
+      b.selected = e.slot == sel
+      b.glow:SetShown(e.ok and e.tier and e.tier.n == 3 or false)
+      b:Show()
     end
-    -- the name, then the best upgrade's arrows (user 2026-12-09: bigger buttons with the arrows, a second row when
-    -- they don't fit on one; 2026-12-04 the arrows had made a one-row strip shrink and its text too small)
-    local n = e.tier and e.tier.n or 0
-    PW.W.setArrows(b.arrows, n, e.ok)
-    b.arrows:SetShown(n > 0)
-    local aw = n > 0 and (n * (STRIP_ARROW - 2) + 2 + 4) or 0
-    if b.GetFontString then
-      local fs = b:GetFontString()
-      if fs and fs.ClearAllPoints then fs:ClearAllPoints(); fs:SetPoint("LEFT", b, "LEFT", 7, 0) end
+    for i = #withUps + 1, #stripBtns do stripBtns[i]:Hide() end
+    local lines = (#withUps > 0) and (line + 1) or 1
+    pane.strip:SetSize(math.max(1, widest), lines * STRIP_H + (lines - 1) * STRIP_GAP)
+    -- still too many for two rows (2026-12-04: "Ranged" ran past the panel's edge): the strip shrinks to fit
+    local sc = (avail > 0 and widest > avail) and (avail / widest) or 1
+    pane.strip:SetScale(sc)
+    pane.strip:ClearAllPoints()
+    pane.strip:SetPoint("TOPLEFT", pane, "TOPLEFT", 14 / sc, -58 / sc)
+    pane.stripScale = sc
+    pane.stripLines = lines
+    -- the options move down for a second row
+    local down = math.floor((lines - 1) * (STRIP_H + STRIP_GAP) * sc + 0.5)
+    if pane.optDown ~= down then
+      pane.optDown = down
+      for _, r in ipairs(optRows) do r.place(down) end
     end
-    local w = math.floor(tw + 14 + aw)
-    b:SetSize(w, STRIP_H)
-    if x > 0 and avail > 0 and x + w > avail and line == 0 then x, line = 0, 1 end   -- (two rows at most)
-    b:ClearAllPoints(); b:SetPoint("TOPLEFT", pane.strip, "TOPLEFT", x, -line * (STRIP_H + STRIP_GAP))
-    x = x + w + 3
-    widest = math.max(widest, x - 3)
-    if e.slot == sel then b:LockHighlight() else b:UnlockHighlight() end
-    b.selected = e.slot == sel
-    b.glow:SetShown(e.ok and e.tier and e.tier.n == 3 or false)
-    b:Show()
-  end
-  for i = #withUps + 1, #stripBtns do stripBtns[i]:Hide() end
-  local lines = (#withUps > 0) and (line + 1) or 1
-  pane.strip:SetSize(math.max(1, widest), lines * STRIP_H + (lines - 1) * STRIP_GAP)
-  -- still too many for two rows (2026-12-04: "Ranged" ran past the panel's edge): the strip shrinks to fit
-  local sc = (avail > 0 and widest > avail) and (avail / widest) or 1
-  pane.strip:SetScale(sc)
-  pane.strip:ClearAllPoints()
-  pane.strip:SetPoint("TOPLEFT", pane, "TOPLEFT", 14 / sc, -58 / sc)
-  pane.stripScale = sc
-  pane.stripLines = lines
-  -- the options move down for a second row
-  local down = math.floor((lines - 1) * (STRIP_H + STRIP_GAP) * sc + 0.5)
-  if pane.optDown ~= down then
-    pane.optDown = down
-    for _, r in ipairs(optRows) do r.place(down) end
+  else
+    -- no slot picked: the Best page (user 2026-12-11), each slot's top pick with the best buy today marked; a slot
+    -- opens from its row there or from its slot on the Character window
+    sel = PW.charSel
+    if sel and not SLOT_GROUP[sel] then sel = nil end
+    pane.strip:Hide()
+    title:ClearAllPoints(); title:SetPoint("LEFT", pane.back, "RIGHT", 10, 0)
+    if pane.optDown ~= 0 then
+      pane.optDown = 0
+      for _, r in ipairs(optRows) do r.place(0) end
+    end
+    PW.charShown = sel   -- (the expanded view lights it in All)
+    for slot, c in pairs(covers) do c.sel:SetShown(slot == sel) end
+    pane.back:SetShown(sel ~= nil)
+    pane.best:SetShown(sel == nil)
+    if not sel then
+      title:SetText(""); now:SetText("")
+      for _, r in ipairs(optRows) do r:Hide() end
+      local top = paintBest(res, set, withUps)
+      if tryCount > 0 then
+        note:SetText(tryNote(tryCount, tryCost))
+      elseif #withUps == 0 then
+        note:SetText("Nothing better for any slot right now.")
+      elseif top then
+        note:SetText(GREEN .. "Best buy today:|r " .. qualityHex(top.best.d.q) .. top.best.d.name .. "|r ("
+          .. PW.W.pctText(top.best, true) .. "). Click a row for more.")
+      else
+        note:SetText("Nothing you can get and afford right now. Click a row for more.")
+      end
+      -- a ForeverDB vendor or drop on the page: its credit (its terms; review 2026-12-11)
+      if tryCount == 0 then
+        local fdb = false
+        for _, e in ipairs(withUps) do if e.best and e.best.src and e.best.src.fdb then fdb = true end end
+        if fdb then note:SetText(note:GetText() .. "\n" .. GREY .. PW.W.FDB_CREDIT .. "|r") end
+      end
+      return
+    end
   end
   local row = rowFor(set, sel)
-  title:SetText(#withUps > 0 and "" or SLOT_LABEL[sel])
+  -- (View 2: the strip lights the slot, so no name unless the strip is empty)
+  title:SetText((PW.PanelLayout() == 2 and #withUps > 0) and "" or (SLOT_LABEL[sel] or ""))
   now:SetText("")   -- what you wear there: shown when hovering an option (2026-12-04: the line ran off the panel)
   local ups = row and row.ups or {}
   local fdbShown = false   -- a ForeverDB vendor or boss drop on show: its credit goes under the list (its terms; user 2026-12-05)
@@ -1847,9 +2346,7 @@ function PW:PaintCharacterTab()
       PW.W.setArrows(r.arrows, t.n, ok)
       r.gain:SetText(PW.W.pctText(u, ok))   -- (user 2026-12-09: the number, was Small / Good / Big)
       r.icon.tierLines = info.lines
-      local owned = row.worn and row.where and row.where ~= "worn" and row.worn.link
-      r.icon.cmpLink = owned or nil
-      r.icon.cmpWhere = owned and row.where or nil
+      PW.W.setCompare(r.icon, row)
       if u.now then
         r.rank:SetText(i); r.lvl:SetText(""); r:SetAlpha(1)
       else
@@ -1862,14 +2359,26 @@ function PW:PaintCharacterTab()
   end
   if tryCount > 0 then
     -- how many and what they cost; no stat list (user 2026-12-07: the stats pane and tooltips show it enough)
-    note:SetText(GREEN .. "Trying on " .. tryCount .. (tryCount == 1 and " item" or " items") .. "|r (" .. money(tryCost) .. "). "
-      .. "Right-click a slot to take one off.")
+    note:SetText(tryNote(tryCount, tryCost))
   else
     local w = PW.World.Sources()
     local where = (w.vendor and w.quest and "on the Auction House, from vendors or quests") or (w.vendor and "on the Auction House or from vendors")
       or (w.quest and "on the Auction House or from quests") or "on the Auction House"
     note:SetText(#ups == 0 and ("Nothing better for this slot " .. where .. " right now.")
-      or (fdbShown and (GREY .. "Data from ForeverDB.net (https://foreverdb.net)|r") or ""))
+      or (fdbShown and (GREY .. PW.W.FDB_CREDIT .. "|r") or ""))
+  end
+end
+-- an error while drawing the panel is kept (PathwayDB.paintError, read on the PC after a /reload) and said once in chat
+-- (user 2026-12-11: View 1 showed nothing in game, with no error to go on)
+function PW:PaintCharacterTab()
+  local ok, err = xpcall(paintTab, function(e) return tostring(e) .. "\n" .. (debugstack and debugstack(2, 12, 0) or "") end)
+  if not ok then
+    if rawget(_G, "STUB") then error(err, 0) end   -- (the tests: fail loudly)
+    PathwayDB.paintError = { at = time(), err = err }
+    if not PW.paintErrorSaid then
+      PW.paintErrorSaid = true
+      PW:Print("the Upgrades panel hit an error (kept in Pathway's saved data after a /reload): " .. tostring(err):match("^[^\n]*"))
+    end
   end
 end
 PW:OnChange(function() if active then PW:PaintCharacterTab() end end)
@@ -1882,7 +2391,7 @@ function PW:OpenCharacterTab()
   end
   local ok, err = pcall(setActive, true)
   if not ok then
-    PW:Print("the Upgrades tab hit an error (saved for Claude): " .. tostring(err))
+    PW:Print("the Upgrades tab hit an error (kept in Pathway's saved data): " .. tostring(err))
     PathwayDB.tabError = { at = time(), err = tostring(err) }
   end
 end

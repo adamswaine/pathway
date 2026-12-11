@@ -200,7 +200,7 @@ local function pinFrame(i, parent)
     elseif p.kind == "vendor" then GameTooltip:AddLine("Sold by " .. (p.who or "a vendor"), 1, 1, 1, true)
     elseif p.kind == "drop" then GameTooltip:AddLine("Dropped by " .. (p.who or "a creature") .. (p.dungeon and (" in " .. p.dungeon .. " (entrance)") or ""), 1, 1, 1, true)
     else GameTooltip:AddLine("Reward from " .. (p.quest or "a quest") .. (p.who and (", given by " .. p.who) or ""), 1, 1, 1, true) end
-    if p.fdb then GameTooltip:AddLine("Data from ForeverDB.net (https://foreverdb.net)", .6, .6, .6, true) end   -- its terms
+    if p.fdb then GameTooltip:AddLine(PW.W.FDB_CREDIT, .6, .6, .6, true) end   -- its terms
     GameTooltip:AddLine("Click: an arrow on screen points here.  Right-click: take the pin off.", .7, .7, .7, true)
     GameTooltip:Show()
   end)

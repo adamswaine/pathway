@@ -92,6 +92,7 @@ local TAB_ICON = "Interface\\AddOns\\Pathway\\Media\\Pathway"
 
 -- a round picture over a window's portrait, for a page drawn above the window: our icon in the portrait's place
 -- (or where portraits sit, if it has none we can find), and the window's corner ring copied on top of it
+PW.PORTRAIT_INSET = 4
 function PW.PortraitOver(page, win, icon)
   local f = CreateFrame("Frame", nil, page)
   f:SetFrameLevel(math.min(9900, (page.GetFrameLevel and page:GetFrameLevel() or 1) + 20))
@@ -100,8 +101,13 @@ function PW.PortraitOver(page, win, icon)
     or (win.GetName and win:GetName() and G(win:GetName() .. "Portrait")) or nil
   if port and not (port.GetObjectType and port:GetObjectType() == "Texture") then port = nil end
   f.icon = f:CreateTexture(nil, "ARTWORK")
-  if port then f.icon:SetAllPoints(port)
-  else f.icon:SetSize(60, 60); f.icon:SetPoint("TOPLEFT", win, "TOPLEFT", -5, 7) end
+  -- a little inside the portrait's area (user 2026-12-10 screenshot: at its full size it spilled past the ring's
+  -- bottom): PORTRAIT_INSET on each side
+  local I = PW.PORTRAIT_INSET
+  if port then
+    f.icon:SetPoint("TOPLEFT", port, "TOPLEFT", I, -I)
+    f.icon:SetPoint("BOTTOMRIGHT", port, "BOTTOMRIGHT", -I, I)
+  else f.icon:SetSize(60 - 2 * I, 60 - 2 * I); f.icon:SetPoint("TOPLEFT", win, "TOPLEFT", -5 + I, 7 - I) end
   f.icon:SetTexture(icon)
   local m = f.CreateMaskTexture and f.icon.AddMaskTexture and f:CreateMaskTexture() or nil
   if m then
@@ -860,7 +866,7 @@ end
 -- "Buy the pattern:" with the vendor, a waypoint and the price where known: a pattern to buy before a craft (a route
 -- step, a cooldown craft), the craft hanging under it (user 2026-12-04 / 2026-12-05)
 -- The vendor and price come from ForeverDB (bundled, seen in WoW Forever; user 2026-12-05), else QuestieDB's vendor.
-local FDB_CREDIT = "Data from ForeverDB.net (https://foreverdb.net)"
+local FDB_CREDIT = PW.W.FDB_CREDIT
 local usedFDB   -- set while painting when a ForeverDB price is shown: the page then carries the credit line
 -- Add Pattern to AH List / Pattern on AH List: a pattern only on the Auction House, into the profession's folder (the
 -- route's pattern line and What makes money both use it)
@@ -2064,12 +2070,27 @@ local function ensure()
   -- (850; the game's pages are 673); a game tab gives it all back. A title-bar button only where there are no side tabs.
   local CORE_W, nativeW, resizing, oldTitle = 850, nil, false, nil
   local function busy() return InCombatLockdown and InCombatLockdown() end
+  -- the game's window manager is told the new width, so a window opened beside it (the Character window) goes past
+  -- its edge instead of over it (user 2026-12-11: the Character window overlapped the wide page); put back on narrow
+  local LAYOUT_W, layoutWas, layoutSet = "UIPanelLayout-width", nil, false
+  local function tellLayout(w)
+    if not (pf.GetAttribute and pf.SetAttribute) then return end
+    if w then
+      if not layoutSet then layoutWas = pf:GetAttribute(LAYOUT_W); layoutSet = true end
+      pcall(pf.SetAttribute, pf, LAYOUT_W, w)
+    elseif layoutSet then
+      pcall(pf.SetAttribute, pf, LAYOUT_W, layoutWas)
+      layoutSet, layoutWas = false, nil
+    end
+    if UpdateUIPanelPositions then pcall(UpdateUIPanelPositions, pf) end
+  end
   local function widen()
     if usingCore or not page:IsShown() or resizing or busy() then return end
     local w = pf:GetWidth()
     if type(w) == "number" and math.abs(w - CORE_W) > 0.5 then
       nativeW = nativeW or w
       resizing = true; pf:SetWidth(CORE_W); resizing = false
+      tellLayout(CORE_W)
       if PW.PaintProfessions then PW:PaintProfessions() end
     end
   end
@@ -2077,6 +2098,7 @@ local function ensure()
     if usingCore or not nativeW or busy() then return end
     resizing = true; pf:SetWidth(nativeW); resizing = false
     nativeW = nil
+    tellLayout(nil)
   end
   PW._profWiden = widen   -- (for tests)
   -- the window's title: "Pathway" while ours shows, its own back after
@@ -2132,7 +2154,10 @@ local function ensure()
 
   -- our tab: a copy of a game tab's art (every texture: its layer, atlas or file, coords, colour, size and anchors),
   -- its icon swapped for ours; the highlight, pushed and checked looks as the button's own. Simple art if that fails.
+  -- (copied from a tab that isn't picked: the picked one's yellow "selected" art was copied with the rest, so ours
+  -- looked picked all the time; user 2026-12-11)
   local ref = natives[1]
+  for _, t in ipairs(natives) do if t.GetChecked and not t:GetChecked() then ref = t break end end
   local tab = CreateFrame("CheckButton", "PathwayProfessionsTab", (ref.GetParent and ref:GetParent()) or pf)
   local rw, rh = ref:GetWidth(), ref:GetHeight()
   tab:SetSize((type(rw) == "number" and rw > 0) and rw or 44, (type(rh) == "number" and rh > 0) and rh or 44)
@@ -2146,6 +2171,34 @@ local function ensure()
       if t then special[t] = k end
     end
     local iconRef = tbl(ref.Icon) or tbl(ref.icon)
+    -- art shown on only some of the game's tabs (a picked tab's glow, when the game doesn't mark it as checked) isn't
+    -- copied; the icons (plain pictures on the ARTWORK layer) differ from tab to tab and are left to the icon rule
+    local function sig(r)
+      local layer = r.GetDrawLayer and r:GetDrawLayer()
+      return tostring(r.GetAtlas and r:GetAtlas() or r:GetTexture()) .. "|" .. tostring(layer)
+    end
+    local function shownSigs(t)
+      local out = {}
+      for _, r in ipairs({ t:GetRegions() }) do
+        if r.GetObjectType and r:GetObjectType() == "Texture" and r:IsShown() then out[sig(r)] = true end
+      end
+      return out
+    end
+    local others = {}
+    for _, t in ipairs(natives) do if t ~= ref and t.GetRegions then others[#others + 1] = shownSigs(t) end end
+    -- a tab's frame and background (BACKGROUND and BORDER) always; the art drawn over it (a glow) only if another tab
+    -- shows it too, so a glow on one tab alone isn't ours for good (review 2026-12-11: the picked tab may swap its
+    -- background, so that can't be what decides)
+    local function onEvery(r)
+      local layer = r.GetDrawLayer and r:GetDrawLayer()
+      local atlas = r.GetAtlas and r:GetAtlas()
+      if layer == "ARTWORK" and not atlas then return true end
+      if layer == "BACKGROUND" or layer == "BORDER" then return true end
+      if #others == 0 then return true end
+      local k = sig(r)
+      for _, o in ipairs(others) do if o[k] then return true end end
+      return false
+    end
     local copies, made = {}, 0
     local function copy(src)
       local layer, sub = src:GetDrawLayer()
@@ -2164,13 +2217,19 @@ local function ensure()
     -- the icon: the tab's own Icon, else its one plain (non-atlas) picture on the ARTWORK layer
     local guess, guesses = nil, 0
     for _, r in ipairs({ ref:GetRegions() }) do
-      if r.GetObjectType and r:GetObjectType() == "Texture" and r:IsShown() then
+      if r.GetObjectType and r:GetObjectType() == "Texture" and r:IsShown() and (special[r] or onEvery(r)) then
         local _, atlas, layer = copy(r)
         made = made + 1
         if not special[r] and not atlas and layer == "ARTWORK" then guess, guesses = r, guesses + 1 end
       end
     end
     if made == 0 then error("no art") end
+    -- picked: lit, as the game's own (its checked look if it has one, else the game's square glow)
+    if not (tab.GetCheckedTexture and tab:GetCheckedTexture()) then
+      tab:SetCheckedTexture("Interface\\Buttons\\CheckButtonHilight")
+      local ct = tab.GetCheckedTexture and tab:GetCheckedTexture()
+      if ct and ct.SetBlendMode then ct:SetBlendMode("ADD") end
+    end
     if not iconRef and guesses == 1 then iconRef = guess end
     local hasIcon = false
     for src, t in pairs(copies) do

@@ -29,7 +29,7 @@ local COLS = {
 -- (ROW_H 30, the icons 26, the gaps between slots 6: 17 rows with rings and trinkets one per slot, user 2026-12-09;
 -- rows still grow into the room the window has, up to ROW_H_MAX)
 local SLOT_W, WORN_W, CELL_W, ROW_H, GAP, LEFT = 100, 62, 172, 30, 2, 12   -- (SLOT_W: the name and its arrows; WORN_W: an icon)
-local MAX_ROWS = 17                    -- (rings and trinkets one row per slot: user 2026-12-09)
+local MAX_ROWS = 18                    -- (rings and trinkets one row per slot: user 2026-12-09; +1 for the picked slot on top)
 local LIST_MAX = 15                    -- a slot's options per source, one per row (Gear.lua: up to 14 now, one for later)
 local MIN_OVERLAP = 24   -- (/pw room: how far over the Character window counts as no room)
 -- its layer (user 2026-12-10, in place of collapsing): over the usual windows (MEDIUM) when in front, under them behind
@@ -181,10 +181,10 @@ local function makeCell(parent)
   c.act:SetScript("OnEnter", function(self)
     if not c.u then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText(actionWords(c.u))
+    -- (user 2026-12-11: short: what it does and where; the item's tooltip has the rest)
     if c.u.src then
-      local title, lines = PW.World.Describe(c.u.src, PW.Pins.Has(c.u.key))
+      local title = PW.World.Describe(c.u.src, PW.Pins.Has(c.u.key))
       GameTooltip:AddLine(title, 1, .82, 0)
-      for _, l in ipairs(lines) do GameTooltip:AddLine(l, .9, .9, .9, true) end
     end
     GameTooltip:Show()
   end)
@@ -284,7 +284,7 @@ local function build()
   frame.bestBtn:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
     GameTooltip:SetText("Highlight best")
-    GameTooltip:AddLine("A gold border round each slot's top pick (one you can get and afford now first, then the biggest gain); the rest fade.", .9, .9, .9, true)
+    GameTooltip:AddLine("Gold border on each slot's top pick.", .9, .9, .9, true)
     GameTooltip:Show()
   end)
   frame.bestBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -305,16 +305,10 @@ local function build()
     end)
     row.labelBtn:SetScript("OnEnter", function(self)
       if not row.group then return end
+      -- (user 2026-12-11: short)
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-      if row.best then
-        GameTooltip:SetText(row.label:GetText() .. ": " .. row.n .. (row.n == 1 and " upgrade" or " upgrades"))
-        GameTooltip:AddLine("Best: " .. row.gain .. "  " .. W.qualityHex(row.best.d.q) .. row.best.d.name .. "|r", 1, 1, 1, true)
-        GameTooltip:AddLine("Makes your gear about " .. (row.best.pct or 0) .. "% better.", .9, .9, .9, true)
-      else
-        GameTooltip:SetText(row.label:GetText() or "")
-        GameTooltip:AddLine("Nothing better found for this slot.", .9, .9, .9, true)
-      end
-      GameTooltip:AddLine(PW.tableSel == row.group and "Click to see every slot again." or "Click to see all its options by source.", .7, .7, .7, true)
+      GameTooltip:SetText(row.label:GetText() or "")
+      GameTooltip:AddLine(PW.tableSel == row.group and "Click to see every slot." or "Click for all its options.", .9, .9, .9, true)
       GameTooltip:Show()
     end)
     row.labelBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -366,6 +360,7 @@ local function build()
   -- the foot: ForeverDB's credit, when its data shows
   frame.note = text(frame, "GameFontDisableSmall"); frame.note:SetPoint("BOTTOMLEFT", LEFT + 4, 10); frame.note:SetPoint("RIGHT", -14, 0)
   frame:HookScript("OnShow", function() T.SetLayer(true) end)
+  frame:HookScript("OnHide", function() if PW.CT.SideBehind then PW.CT.SideBehind(false) end end)
   frame:Hide()
 end
 
@@ -392,10 +387,8 @@ local function paintCell(c, u, res, set, row, slot, color)
   setFit(c.name, W.qualityHex(u.d.q) .. u.d.name .. "|r")
   local info = PW.UpgradeInfo(u, res, set, row)
   c.icon.tierLines = info.lines
-  -- your best for the slot is in your bags or bank: shown beside the tooltip (the bags and bank feature)
-  local owned = row.worn and row.where and row.where ~= "worn" and row.worn.link
-  c.icon.cmpLink = owned or nil
-  c.icon.cmpWhere = owned and row.where or nil
+  -- compared with your best from the bags or bank, else what you wear (user 2026-12-11: the expanded view too)
+  W.setCompare(c.icon, row)
   -- the row's one number: its price, or the level it's for (a quest or drop has no price: the column says which)
   setFit(c.price, u.now and info.price or (RED .. "Lvl " .. info.needLvl .. "|r"))
   c.pct:SetText(W.pctText(u, info.ok))
@@ -455,7 +448,7 @@ local function paintSavedCell(c, e, st, res, set, color)
   c.u, c.slot, c.set = { key = e.key, d = { name = e.name, q = e.q } }, nil, set
   c.icon:Show()
   c.icon.link = PW.linkOf and PW.linkOf(e.key) or nil
-  c.icon.tierLines, c.icon.cmpLink = nil, nil
+  c.icon.tierLines, c.icon.cmpLink, c.icon.wornLink = nil, nil, nil
   c.icon.extra = PW.Saved.StatusText(e, st)
   if SetItemButtonTexture then pcall(SetItemButtonTexture, c.icon, icon or 134400) elseif c.icon.icon then c.icon.icon:SetTexture(icon or 134400) end
   if SetItemButtonDesaturated then pcall(SetItemButtonDesaturated, c.icon, true) end
@@ -507,8 +500,7 @@ end
 
 function T.Paint(res, set, message)
   fitScale = fitFor()   -- (collapsed too: the Expand button is greyed without room)
-  if not open() then if frame then frame:Hide() end return end
-  if not fitScale then if frame then frame:Hide() end return end
+  if not open() or not fitScale then if frame then frame:Hide() end return end
   if not frame then build() end
   if frame.SetScale and frame:GetScale() ~= fitScale then frame:SetScale(fitScale) end
   frame:Show()
@@ -523,6 +515,14 @@ function T.Paint(res, set, message)
   local selRow
   if not savedMode then for _, data in ipairs(list) do if data.group == PW.tableSel then selRow = data end end end
   if not selRow and not savedMode then PW.tableSel = nil end
+  -- the picked slot on its own row at the top of the Slot column, level with its options, and every slot below it in
+  -- its usual place, the picked one too (user 2026-12-11: rather than moving it up, which reshuffled the column)
+  if selRow then
+    local shifted = { selRow }
+    for _, data in ipairs(list) do shifted[#shifted + 1] = data end
+    list = shifted
+    n = math.min(#list, MAX_ROWS)   -- (the extra row counted: the last slot was cut off; review 2026-12-11)
+  end
   T.selSlot = selRow and selRow.slot or nil
   local fromPanel = not selRow and not savedMode and PW.charShown and W.SLOT_GROUP[PW.charShown]   -- (All: the panel's slot, lit)
   local title = (savedMode and "Saved for later") or (selRow and ((selRow.group == "ranged" and res and res.rangedName) or PW.SLOT_NAMES[selRow.group]) or "All slots")
@@ -562,7 +562,7 @@ function T.Paint(res, set, message)
       row.label:SetText(shown1 and ((data.group == "ranged" and res and res.rangedName) or PW.SLOT_NAMES[data.group] or data.group) or "")
       paintWorn(row.worn, data)
       -- one slot picked: its name and your best lit, the others greyed (the lists on the right aren't per slot).
-      local picked = selRow == data
+      local picked = selRow ~= nil and r == 1   -- (the top row; its usual one below stays plain)
       row.selBg:SetShown(picked or data.group == fromPanel)
       local a = (selRow and not picked) and 0.35 or 1
       row.label:SetAlpha(a); row.arrows:SetAlpha(a)
@@ -660,7 +660,7 @@ function T.Paint(res, set, message)
     or (n == 0 and "Nothing to show yet.")
     or (selRow and ("Every " .. tostring(slotName):lower() .. " upgrade, by where it comes from. Click one to try it on.")
     or "Each slot's best upgrade from every source. Click a slot for more, an item to try it on."))
-  frame.note:SetText(fdb and "Data from ForeverDB.net (https://foreverdb.net)" or "")
+  frame.note:SetText(fdb and W.FDB_CREDIT or "")
 end
 
 -- open or close (on: true / false / nil to flip); remembered between sessions
@@ -677,6 +677,13 @@ function T.Toggle(on)
   PW:PaintCharacterTab()   -- (closed: the panel's own slot list comes back)
 end
 function T.Frame() return frame end
+-- a slot clicked on the Character window while the table shows: that slot opens in it (rings and trinkets by their
+-- own slot; user 2026-12-11: straight from another slot)
+function T.SelectSlot(slot)
+  if not (open() and frame and frame:IsShown()) then return end
+  local set = PW.result and PW.result.sets and PW.result.sets[PW.setIndex or 1]
+  for _, data in ipairs(set and set.rows or {}) do if data.slot == slot then PW.tableSel = data.group return end end
+end
 
 ---------------------------------------------------------------------------
 -- layering (user 2026-12-10: "I don't like the auto collapsing anymore"; it collapsed on another window, then when
@@ -693,6 +700,7 @@ function T.SetLayer(front)
     frame:SetFrameStrata(want)
     if PW.CT.Redock then PW.CT.Redock() end   -- (the build tabs and buttons on its top bar follow it)
   end
+  if PW.CT.SideBehind then PW.CT.SideBehind(not front) end   -- (the window's side tabs under it while it's behind)
   if front and frame.Raise then frame:Raise() end
 end
 function T.InFront() return frame ~= nil and frame:GetFrameStrata() == FRONT end
@@ -864,7 +872,6 @@ local function buildPanel(pane)
   panel.removeAll:SetScript("OnClick", function() PW.ClearTryOn() end)
   panel.removeAll:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText("Take off everything you're trying on")
-    GameTooltip:AddLine("Nothing is really equipped; this puts your own gear back on the model and stats.", .9, .9, .9, true)
     GameTooltip:Show()
   end)
   panel.removeAll:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1034,8 +1041,7 @@ function T.PaintPanel(pane, res, set, show, low)
   d:Show()
   d.u, d.slot = u, pick.slot
   d.icon.link = u.d.link
-  d.icon.cmpLink = row and row.worn and row.where and row.where ~= "worn" and row.worn.link or nil
-  d.icon.cmpWhere = d.icon.cmpLink and row.where or nil
+  W.setCompare(d.icon, row)
   if SetItemButtonTexture then pcall(SetItemButtonTexture, d.icon, u.d.icon or 134400) elseif d.icon.icon then d.icon.icon:SetTexture(u.d.icon or 134400) end
   if SetItemButtonQuality then pcall(SetItemButtonQuality, d.icon, u.d.q, u.d.link) end
   d.name:SetText(W.qualityHex(u.d.q) .. u.d.name .. "|r")

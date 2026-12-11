@@ -270,10 +270,12 @@ PW.AOE = {
     source = "Pathway's estimate for mage AoE farming (no Forever guide covers it)", unverified = true },
 }
 PW.ACTIVITIES = {
-  { key = "quest", name = "Questing & levelling", short = "Questing", hit = 0 },
-  { key = "dungeon", name = "Dungeons", short = "Dungeons", hit = 0.5 },
-  { key = "aoe", name = "AoE farming", short = "AoE farm", hit = 0 },
-  { key = "raid", name = "Raiding (level 60)", short = "Raid 60", hit = 1 },
+  { key = "quest", name = "Questing & levelling", short = "Questing", tipName = "Questing", hit = 0 },
+  -- sta: Stamina's share for damage dealers in a group (user 2026-12-10: "spell power is the most important, int is a
+  -- good to have but stam really is nice to have"; a tank and a healer take care of survival). Tanks and healers keep theirs.
+  { key = "dungeon", name = "Dungeons", short = "Dungeons", tipName = "Dungeon", hit = 0.5, sta = 0.5 },
+  { key = "aoe", name = "AoE farming", short = "AoE", tipName = "AoE", hit = 0 },   -- (user 2026-12-11: "AoE", not "AoE farm")
+  { key = "raid", name = "Raiding (level 60)", short = "Raid 60", tipName = "Raid", hit = 1 },
 }
 -- the activities a class is offered: AoE farming only with its own set in PW.AOE
 function PW.ActivitiesFor(class)
@@ -325,7 +327,7 @@ function PW.BuildFor(class, specKey, actKey)
   if lv.role and spec.role and PW.RoleGroup(lv.role) ~= PW.RoleGroup(spec.role) then
     lv = { priority = spec.priority, w = spec.w, source = spec.source, unverified = spec.unverified, ownRole = true }
   end
-  local src, w
+  local src, w, lessSta
   if actKey == "raid" then
     src, w = spec, copy(spec.w)
   elseif actKey == "aoe" then
@@ -337,6 +339,11 @@ function PW.BuildFor(class, specKey, actKey)
     -- the end-game hit weight, scaled for dungeons (none for questing)
     w.hit = (spec.w.hit or 0) * act.hit
     if w.hit == 0 then w.hit = nil end
+    local group = PW.RoleGroup(lv.role or spec.role)
+    if act.sta and w.sta and (group == "caster" or group == "physical") then
+      w.sta = w.sta * act.sta
+      lessSta = true
+    end
   end
   -- armour outside raids (user 2026-12-08: a Paladin was offered cloth caster gear, as no levelling set weighed armour):
   -- 1 armour is worth about 0.03 Stamina in survival against melee mobs (armour/(armour + 400 + 85 x level) at
@@ -347,6 +354,7 @@ function PW.BuildFor(class, specKey, actKey)
   if actKey ~= "raid" and class == "HUNTER" and PW.HasTalent("Careful Aim") then w.int = math.max(w.int or 0, w.agi or 0) end
   local priority = src.priority
   if actKey == "dungeon" and w.hit then priority = priority .. ", plus some hit for dungeon bosses" end
+  if lessSta then priority = priority .. "; Stamina counts half in a group" end
   if addArmor then priority = priority .. "; armour counts as part Stamina" end
   -- the player's own weights (Advanced: stat weights) on top of the suggested ones
   local key = specKey .. ":" .. actKey

@@ -43,6 +43,53 @@ for _, g in ipairs(PW.ORDER) do
   end
 end
 for i, r in ipairs(ROWS) do PW.ROW_ORDER[i] = r.key end
+-- a ring or trinket pair (user 2026-12-11: both slots offered the same item; bought and worn in one, the other kept
+-- offering a second copy): neither offers what the other slot already has, and an item both would show as a pick (the
+-- top one, the top one you can use now, the top one you can use and afford, each source's best) goes to the slot it
+-- gains more in (the weaker one), the other showing its next best. a, b: { ups (best first), curItem }
+-- the best from each source, for the all-slots table (user 2026-12-09: one column per source): the best you can use
+-- now, else the best for later
+local function bestBySource(ups)
+  local out = {}
+  for _, u in ipairs(ups) do
+    local k = u.src and u.src.kind or "ah"
+    local b = out[k]
+    if not b or (u.now and not b.now) then out[k] = u end
+  end
+  return out
+end
+local function pickKeys(ups, money)
+  local out, now, afford = {}, nil, nil
+  for _, u in ipairs(ups) do
+    if u.now and not now then now = u end
+    if u.now and u.price <= money and not afford then afford = u end
+  end
+  if ups[1] then out[ups[1].d.name] = true end
+  if now then out[now.d.name] = true end
+  if afford then out[afford.d.name] = true end
+  for _, u in pairs(bestBySource(ups)) do out[u.d.name] = true end
+  return out
+end
+local function splitPair(a, b, money)
+  local function drop(p, name)
+    local keep = {}
+    for _, u in ipairs(p.ups) do if u.d.name ~= name then keep[#keep + 1] = u end end
+    p.ups = keep
+  end
+  if b.curItem and b.curItem.name then drop(a, b.curItem.name) end
+  if a.curItem and a.curItem.name then drop(b, a.curItem.name) end
+  -- until no pick is shared (each pass drops one item, so it ends)
+  while true do
+    local ka, kb = pickKeys(a.ups, money), pickKeys(b.ups, money)
+    local clash
+    for name in pairs(ka) do if kb[name] then clash = name break end end
+    if not clash then return end
+    -- the slot it gains less in lets it go (a tie: the second slot)
+    local function gainIn(p) for _, u in ipairs(p.ups) do if u.d.name == clash then return u.gain end end return 0 end
+    if gainIn(a) >= gainIn(b) then drop(b, clash) else drop(a, clash) end
+  end
+end
+PW.SplitPair = splitPair   -- (for tests)
 local NO_ARMOR_TYPE = { neck = true, ring = true, trinket = true, back = true }
 local SOURCE_LIST = 14  -- per source in a slot's lists (the all-slots table's one-slot view): this many now, one later
 local RELIC = { PALADIN = 7, DRUID = 8, SHAMAN = 9 }   -- libram, idol, totem (armour subclasses)
@@ -811,6 +858,47 @@ function PW:Recompute(force)
         end
       end
       local rows = {}
+      -- a row's lists from its upgrades (best first): five to show now and one for later, the best from each source,
+      -- and each source's list (the all-slots table)
+      local function finish(p)
+        local rd, ups, curItem, curWhere, curSlot, cur = p.rd, p.ups, p.curItem, p.curWhere, p.curSlot, p.cur
+        -- the best five you can use now, and one for later; the best vendor or quest upgrade always gets a place
+        -- (2026-12-04: a full AH scan filled every slot's five with Auction House items, hiding quest rewards)
+        local keep, later, world = {}, nil, nil
+        for _, u in ipairs(ups) do
+          if u.now and #keep < 5 then keep[#keep + 1] = u elseif not u.now and not later then later = u end
+          if u.src and not world then world = u end
+        end
+        if world then
+          res.worldBest = res.worldBest or {}
+          res.worldBest[#res.worldBest + 1] = { set = set.title, group = rd.key, name = world.d.name, gain = world.gain,
+            where = PW.World.Short(world.src), req = world.d.req }
+          local shown = (world == later)
+          for _, k in ipairs(keep) do if k == world then shown = true end end
+          if not shown then
+            if world.now and #keep >= 5 then keep[5] = world elseif world.now then keep[#keep + 1] = world else later = world end
+          end
+        end
+        if later then keep[#keep + 1] = later end
+        local bySource = bestBySource(ups)
+        -- and each source's list, for the table's one-slot view (user 2026-12-09: "various options for each
+        -- section"): its best SOURCE_LIST you can use now (best first), then its best for later
+        local sourceLists = {}
+        for _, u in ipairs(ups) do
+          local k = u.src and u.src.kind or "ah"
+          local l = sourceLists[k] or { n = 0 }
+          sourceLists[k] = l
+          if u.now and l.n < SOURCE_LIST then l[#l + 1] = u; l.n = l.n + 1
+          elseif not u.now and not l.later then l.later = u end
+        end
+        for _, l in pairs(sourceLists) do
+          if l.later then l[#l + 1] = l.later end
+          l.n, l.later = nil, nil
+        end
+        rows[#rows + 1] = { group = rd.key, worn = curItem, where = curWhere, slot = curSlot, score = cur, ups = keep,
+          bySource = bySource, sourceLists = sourceLists }
+      end
+      local pairWait = {}
       for _, rd in ipairs(ROWS) do
         local g = rd.g
         if g ~= "offhand" or (res.hasOffhand and not twoHandSetup) then
@@ -863,48 +951,21 @@ function PW:Recompute(force)
             end
           end
           table.sort(ups, function(a, b) if a.gain ~= b.gain then return a.gain > b.gain end return a.price < b.price end)
-          -- the best five you can use now, and one for later; the best vendor or quest upgrade always gets a place
-          -- (2026-12-04: a full AH scan filled every slot's five with Auction House items, hiding quest rewards)
-          local keep, later, world = {}, nil, nil
-          for _, u in ipairs(ups) do
-            if u.now and #keep < 5 then keep[#keep + 1] = u elseif not u.now and not later then later = u end
-            if u.src and not world then world = u end
-          end
-          if world then
-            res.worldBest = res.worldBest or {}
-            res.worldBest[#res.worldBest + 1] = { set = set.title, group = rd.key, name = world.d.name, gain = world.gain,
-              where = PW.World.Short(world.src), req = world.d.req }
-            local shown = (world == later)
-            for _, k in ipairs(keep) do if k == world then shown = true end end
-            if not shown then
-              if world.now and #keep >= 5 then keep[5] = world elseif world.now then keep[#keep + 1] = world else later = world end
+          -- rings and trinkets (user 2026-12-11): the pair's two rows are finished together, so they don't offer the same
+          -- item; a single row is finished now
+          local p = { rd = rd, ups = ups, curItem = curItem, curWhere = curWhere, curSlot = curSlot, cur = cur }
+          if rd.slot then
+            pairWait[g] = pairWait[g] or {}
+            local pw = pairWait[g]
+            pw[#pw + 1] = p
+            if #pw == 2 then
+              splitPair(pw[1], pw[2], res.money or 0)
+              finish(pw[1]); finish(pw[2])
+              pairWait[g] = nil
             end
+          else
+            finish(p)
           end
-          if later then keep[#keep + 1] = later end
-          -- the best from each source, for the all-slots table (user 2026-12-09: one column per source): the best you
-          -- can use now, else the best for later
-          local bySource = {}
-          for _, u in ipairs(ups) do
-            local k = u.src and u.src.kind or "ah"
-            local b = bySource[k]
-            if not b or (u.now and not b.now) then bySource[k] = u end
-          end
-          -- and each source's list, for the table's one-slot view (user 2026-12-09: "various options for each
-          -- section"): its best SOURCE_LIST you can use now (best first), then its best for later
-          local sourceLists = {}
-          for _, u in ipairs(ups) do
-            local k = u.src and u.src.kind or "ah"
-            local l = sourceLists[k] or { n = 0 }
-            sourceLists[k] = l
-            if u.now and l.n < SOURCE_LIST then l[#l + 1] = u; l.n = l.n + 1
-            elseif not u.now and not l.later then l.later = u end
-          end
-          for _, l in pairs(sourceLists) do
-            if l.later then l[#l + 1] = l.later end
-            l.n, l.later = nil, nil
-          end
-          rows[#rows + 1] = { group = rd.key, worn = curItem, where = curWhere, slot = curSlot, score = cur, ups = keep,
-            bySource = bySource, sourceLists = sourceLists }
         end
       end
       res.sets[#res.sets + 1] = { key = set.key, title = set.title, rows = rows, build = set.build, total = total, w = w,

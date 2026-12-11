@@ -87,6 +87,15 @@ end
 W.LIST_ICON = "Interface\\Icons\\INV_Misc_Note_01"
 W.DIAMOND = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_3"
 W.TICK = "Interface\\RaidFrame\\ReadyCheck-Ready"
+-- ForeverDB's credit, wherever its data shows (its terms)
+W.FDB_CREDIT = "Data from ForeverDB.net (https://foreverdb.net)"
+-- what an item's tooltip is compared with: your best from the bags or bank (cmpLink, cmpWhere), what you wear (wornLink)
+function W.setCompare(btn, row)
+  local owned = row and row.worn and row.where and row.where ~= "worn" and row.worn.link
+  btn.cmpLink = owned or nil
+  btn.cmpWhere = owned and row.where or nil
+  btn.wornLink = row and row.worn and row.worn.link or nil
+end
 W.STAR = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1"   -- (saved for later)
 -- an icon in text, and a coloured square (r, g, b from 0 to 1) for a colour's meaning
 function W.iconText(path, size) return "|T" .. path .. ":" .. (size or 14) .. ":" .. (size or 14) .. "|t" end
@@ -429,6 +438,7 @@ function W.setTabText(b, label, width)
 end
 function W.selectTab(b, selected)
   b.selected = selected
+  if b.pwFlat then b.pwPaint() return end
   if b.pwTmpl and PanelTemplates_SelectTab and PanelTemplates_DeselectTab then
     pcall(selected and PanelTemplates_SelectTab or PanelTemplates_DeselectTab, b)
     -- and by hand (user 2026-12-09: a build tab stayed looking picked, and couldn't be clicked, after Saved was): the
@@ -444,6 +454,72 @@ function W.selectTab(b, selected)
     -- plain buttons: the chosen one is shown pressed (disabled), as the game's own option buttons do
     b:SetEnabled(not selected)
   end
+end
+
+-- a flat tab (user 2026-12-11: Preview and Saved look different from the build tabs, as they do something else): a
+-- dark box with a thin gold edge and gold text; picked, the edge and the box light up. SetText/SetWidth as a tab.
+function W.flatTab(parent, label)
+  local b = CreateFrame("Button", nil, parent)
+  b.pwFlat = true
+  b:SetHeight(20)
+  b.bg = b:CreateTexture(nil, "BACKGROUND"); b.bg:SetAllPoints()
+  b.edge = W.border(b, 1, "BORDER"); b.edge:SetAllPoints()
+  b.hl = b:CreateTexture(nil, "HIGHLIGHT"); b.hl:SetAllPoints(); b.hl:SetColorTexture(1, 0.82, 0, 0.12)
+  b.label = W.text(b, "GameFontNormalSmall", "CENTER"); b.label:SetPoint("LEFT", 4, 0); b.label:SetPoint("RIGHT", -4, 0)
+  b.SetText = function(self, t) self.pwText = t; self.label:SetText(t or "") end
+  b.GetText = function(self) return self.pwText end
+  b.pwPaint = function()
+    if b.selected then
+      b.bg:SetColorTexture(0.35, 0.27, 0.05, 0.75); b.edge:SetColor(1, 0.82, 0, 1)
+      b.label:SetTextColor(1, 1, 1)
+    else
+      b.bg:SetColorTexture(0, 0, 0, 0.55); b.edge:SetColor(0.6, 0.5, 0.2, 0.8)
+      b.label:SetTextColor(1, 0.82, 0)
+    end
+  end
+  b:SetText(label or "")
+  b.pwPaint()
+  return b
+end
+
+-- a button that is only an icon (user 2026-12-11: Expand and Settings as icons): its picture, pressed and lit looks;
+-- greyed when disabled. SetText/GetText keep a word for it (its tooltip says what it does), and onText can swap the
+-- picture with the word (Expand / Collapse).
+function W.iconButton(parent, size, up, down, onText)
+  local b = CreateFrame("Button", nil, parent)
+  b:SetSize(size, size)
+  local function set(u, d)
+    b:SetNormalTexture(u); b:SetPushedTexture(d or u)
+    b:SetDisabledTexture(u)
+    local dt = b.GetDisabledTexture and b:GetDisabledTexture()
+    if dt and dt.SetDesaturated then dt:SetDesaturated(true); dt:SetVertexColor(0.6, 0.6, 0.6) end
+  end
+  set(up, down)
+  b:SetHighlightTexture("Interface\\Buttons\\UI-Panel-MinimizeButton-Highlight", "ADD")
+  b.SetText = function(self, t)
+    self.pwText = t
+    if onText then local u, d = onText(t); if u then set(u, d) end end
+  end
+  b.GetText = function(self) return self.pwText end
+  return b
+end
+
+-- an item tooltip on a solid background (user 2026-12-11: see-through, the text behind made it hard to read). A dark
+-- backing under the tooltip's own art, as the menus have (0.39.58 tinted the art's centre, which made no difference in
+-- game); it goes when the tooltip hides or is cleared for something else
+local function solidOff(t) if t.pwSolid then t.pwSolid:Hide() end end
+function W.solidTip(t)
+  if not (t and t.CreateTexture) then return end
+  if not t.pwSolid then
+    t.pwSolid = t:CreateTexture(nil, "BACKGROUND", nil, -8)
+    t.pwSolid:SetPoint("TOPLEFT", 3, -3); t.pwSolid:SetPoint("BOTTOMRIGHT", -3, 3)
+    t.pwSolid:SetColorTexture(0.03, 0.03, 0.05, 1)
+    if t.HookScript then
+      pcall(t.HookScript, t, "OnHide", solidOff)
+      pcall(t.HookScript, t, "OnTooltipCleared", solidOff)
+    end
+  end
+  t.pwSolid:Show()
 end
 
 -- a choice with its icon: radio buttons for one-of (spec), checkboxes for any-of (activities)

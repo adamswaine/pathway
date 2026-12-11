@@ -201,15 +201,24 @@ local function triedSlot(e, st)
   return slot, (p and p.key == e.key) and true or false
 end
 
--- a saved item's tooltip: the item, how it stands now, when and for what it was saved
+-- a saved item's tooltip: the item, Pathway's block while it's still an upgrade, then how it stands now, when and for
+-- what it was saved. As every item in the collapsed panel (user 2026-12-11): beside the panel, compared with what you
+-- wear, on a solid background (PW.CT.itemEnter)
 local function lineTip(self)
   local e, st = self.e, self.st
   if not e then return end
   local W = PW.W
-  GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-  local link = PW.linkOf and PW.linkOf(e.key)
-  if link then GameTooltip:SetHyperlink(link) else GameTooltip:SetText(e.name or "?") end
-  GameTooltip:AddLine(" ")
+  self.link = PW.linkOf and PW.linkOf(e.key) or nil
+  self.label = e.name or "?"
+  self.tierLines, self.extra, self.cmpLink, self.cmpWhere, self.wornLink = nil, nil, nil, nil, nil
+  local row = st and st.state == "upgrade" and st.row
+  if row then
+    local res = PW.result or PW.lastDone
+    local ok, info = pcall(PW.UpgradeInfo, st.u, res or { money = 0 }, st.set, row)
+    if ok and info then self.tierLines = info.lines end
+    PW.W.setCompare(self, row)
+  end
+  PW.CT.itemEnter(self)
   GameTooltip:AddLine(S.StatusText(e, st), 1, 1, 1, true)
   local ago = math.max(0, math.floor((time() - (e.at or time())) / 86400))
   GameTooltip:AddLine(("Saved %s for %s: %s, %s%s."):format(ago == 0 and "today" or (ago .. (ago == 1 and " day" or " days") .. " ago"),
@@ -219,6 +228,7 @@ local function lineTip(self)
   GameTooltip:AddLine(slot and (on and "Trying this on. Click to take it off." or "Click to try it on.")
     or "It can't be tried on: it isn't an upgrade now.", .7, .7, .7, true)
   GameTooltip:Show()
+  W.solidTip(GameTooltip)
 end
 
 local LINE_H = 32
@@ -265,7 +275,7 @@ function S.ListFrame(parent)
     l:SetScript("OnClick", function(self, button)
       local e, st = self.e, self.st
       if not e then return end
-      if button == "RightButton" then S.Forget(e.key); GameTooltip:Hide(); PW:PaintCharacterTab() return end
+      if button == "RightButton" then S.Forget(e.key); PW.CT.itemLeave(self); GameTooltip:Hide(); PW:PaintCharacterTab() return end
       -- tries it on; again takes it off (as the panel's rows)
       local slot, on = triedSlot(e, st)
       if not slot then return end
@@ -273,7 +283,7 @@ function S.ListFrame(parent)
       if GameTooltip:IsOwned(self) then lineTip(self) end
     end)
     l:SetScript("OnEnter", lineTip)
-    l:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    l:SetScript("OnLeave", function(self) PW.CT.itemLeave(self) end)
     f.lines[i] = l
     return l
   end
