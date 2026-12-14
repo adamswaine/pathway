@@ -87,6 +87,24 @@ end
 W.LIST_ICON = "Interface\\Icons\\INV_Misc_Note_01"
 W.DIAMOND = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_3"
 W.TICK = "Interface\\RaidFrame\\ReadyCheck-Ready"
+-- a diamond's colour says where it leads (user 2026-12-13: variety for quests, drops and so on, the Key to match):
+-- the Upgrades table's source colours, and green for a trainer (the pins' first colour). The diamond is greyed, then
+-- tinted, as on the map, so the colours read the same in a row, on the map and in the Key.
+W.SRC_COLOR = {
+  ah = { 0.35, 0.65, 1 }, vendor = { 1, 0.6, 0.25 }, quest = { 1, 0.85, 0.2 }, drop = { 0.75, 0.5, 1 },
+  trainer = { 0.2, 1, 0.3 },
+}
+W.SRC_NAME = { vendor = "Vendor", quest = "Quest giver", drop = "Where it drops (or the dungeon)", trainer = "Trainer" }
+W.DIAMOND_ORDER = { "vendor", "quest", "drop", "trainer" }
+function W.diamondColor(kind) return W.SRC_COLOR[kind] or W.SRC_COLOR.trainer end
+-- a texture showing the diamond in a source's colour, or (kind false) any other icon as it is
+function W.tintIcon(tex, path, kind)
+  if not tex then return end
+  tex:SetTexture(path)
+  local diamond = path == W.DIAMOND
+  if tex.SetDesaturated then tex:SetDesaturated(diamond) end
+  if diamond then local c = W.diamondColor(kind); tex:SetVertexColor(c[1], c[2], c[3]) else tex:SetVertexColor(1, 1, 1) end
+end
 -- ForeverDB's credit, wherever its data shows (its terms)
 W.FDB_CREDIT = "Data from ForeverDB.net (https://foreverdb.net)"
 -- what an item's tooltip is compared with: your best from the bags or bank (cmpLink, cmpWhere), what you wear (wornLink)
@@ -103,9 +121,15 @@ function W.swatch(r, g, b)
   return ("|TInterface\\Buttons\\WHITE8X8:12:12:0:0:8:8:0:8:0:8:%d:%d:%d|t"):format(r * 255, g * 255, b * 255)
 end
 -- the Key's lines for the three action icons, the same on every page; each page says what its list and map are for
-function W.actionKeyLines(listWhat, mapWhat)
-  return { { W.iconText(W.LIST_ICON) .. "  Add to AH list", listWhat }, { W.iconText(W.DIAMOND) .. "  Add waypoint", mapWhat },
-    { W.iconText(W.TICK) .. "  On it already", "click again to take it off" } }
+-- (kinds: which diamonds the page shows, default every source; each gets a line, its diamond in its colour)
+function W.actionKeyLines(listWhat, mapWhat, kinds)
+  local out = { { W.iconText(W.LIST_ICON) .. "  Add to AH list", listWhat },
+    { "Add waypoint", mapWhat .. "; the diamond's colour says which" } }
+  for _, k in ipairs(kinds or W.DIAMOND_ORDER) do
+    out[#out + 1] = { "    " .. W.SRC_NAME[k], "", diamond = k }
+  end
+  out[#out + 1] = { W.iconText(W.TICK) .. "  On it already", "click again to take it off" }
+  return out
 end
 -- a plain border: four lines just inside the frame it returns (its sides .t[1..4]: top, bottom, left, right, for a
 -- side left off); b:SetColor(r, g, b, a) colours them all
@@ -122,21 +146,45 @@ function W.border(parent, thickness, layer)
   b.SetColor = setBorderColor
   return b
 end
+-- the Key's coloured diamonds, on the tooltip's lines (marks: { line number, source kind }); hidden with no marks
+local keyMarks = {}
+function W.keyDiamonds(marks)
+  for _, t in ipairs(keyMarks) do t:Hide() end
+  for i, m in ipairs(marks) do
+    local line = rawget(_G, "GameTooltipTextLeft" .. m[1])
+    if line then
+      local t = keyMarks[i]
+      if not t then t = GameTooltip:CreateTexture(nil, "OVERLAY"); t:SetSize(14, 14); keyMarks[i] = t end
+      W.tintIcon(t, W.DIAMOND, m[2])
+      t:ClearAllPoints(); t:SetPoint("LEFT", line, "LEFT", 14, 0)
+      t:Show()
+    end
+  end
+end
+if GameTooltip and GameTooltip.HookScript then GameTooltip:HookScript("OnHide", function() W.keyDiamonds({}) end) end
 -- a small "Key" button: hover it for what the page's icons and colours mean. lines: a function giving the tooltip's
 -- lines after its title, each a string or { left, right }
 function W.keyButton(parent, lines)
   local b = W.button(parent, 46, 20, "Key")
+  b.keyLines = lines   -- (for tests)
   if b.SetNormalFontObject then pcall(b.SetNormalFontObject, b, "GameFontNormalSmall"); pcall(b.SetHighlightFontObject, b, "GameFontHighlightSmall") end
   b:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
     GameTooltip:SetText("Key")
+    local n, marks = 1, {}
     for _, l in ipairs(lines() or {}) do
-      if type(l) == "table" then GameTooltip:AddDoubleLine(l[1], l[2], 1, 1, 1, .85, .85, .85)
+      n = n + 1
+      if type(l) == "table" then
+        -- (a diamond line: room left for the diamond, drawn in its colour at the line's start; a texture in the text
+        -- can't be greyed first, so its colour would come out wrong)
+        GameTooltip:AddDoubleLine(l.diamond and ("      " .. l[1]) or l[1], l[2], 1, 1, 1, .85, .85, .85)
+        if l.diamond then marks[#marks + 1] = { n, l.diamond } end
       else GameTooltip:AddLine(l, .85, .85, .85, true) end
     end
     GameTooltip:Show()
+    W.keyDiamonds(marks)
   end)
-  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  b:SetScript("OnLeave", function() GameTooltip:Hide(); W.keyDiamonds({}) end)
   return b
 end
 

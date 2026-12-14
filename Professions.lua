@@ -160,6 +160,22 @@ function PW.TooHigh(map)
   return nil
 end
 
+-- zones named in a route (the gathering bands: "The Hinterlands, Searing Gorge or Badlands") that are well above your
+-- level, as "The Hinterlands (43-50)"; nil if none (user 2026-12-11: a warning in the tooltip when Pathway sends you
+-- somewhere too high to farm)
+function PW.ZonesTooHigh(text)
+  if not (text and PW.ZONE_BY_NAME) then return nil end
+  local out = {}
+  for z in (text:gsub("%s*%b()", "")):gmatch("[^,;]+") do
+    z = z:gsub("^%s+", ""):gsub("%s+$", ""):gsub("^or%s+", "")
+    for part in (z .. " or "):gmatch("(.-)%s+or%s+") do
+      local hi = PW.TooHigh(PW.ZONE_BY_NAME[part])
+      if hi then out[#out + 1] = ("%s (%d-%d)"):format(part, hi[1], hi[2]) end
+    end
+  end
+  return #out > 0 and table.concat(out, ", ") or nil
+end
+
 function PW.RecipeTrainer(spell)
   local rows = spell and PW.FDB and PW.FDB.FEW_TRAINERS and PW.FDB.FEW_TRAINERS[spell]
   if not rows then return nil end

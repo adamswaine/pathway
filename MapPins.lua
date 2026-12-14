@@ -1,5 +1,5 @@
 -- Marking vendors and quest givers on the map (2026-12-04). Each marked place gets a Pathway pin on the world map, a
--- green diamond, until you have the item or right-click it. The game's own waypoint (C_Map.SetUserWaypoint: its pin,
+-- diamond in its source's colour, until you have the item or right-click it. The game's own waypoint (C_Map.SetUserWaypoint: its pin,
 -- with the arrow and distance on screen) is set only when you click a diamond, and our diamond hides while the game's
 -- waypoint sits on it (user, 2026-12-04: both at once, the game's pin and ours, was confusing). Kept per character.
 local _, NS = ...
@@ -47,7 +47,7 @@ function P.Mark(u)
     prof = u.prof, cap = u.cap, spell = u.spell }
   pins()[tostring(u.key)] = p
   local what = (p.kind == "trainer" and "Trainer") or (p.kind == "vendor" and "Vendor") or (p.kind == "drop" and (p.dungeon and (p.dungeon .. " entrance (" .. (p.who or "?") .. ")") or "Where it drops")) or "Quest giver"
-  PW:Print(("%s marked on your map with a green diamond: %s%s. Click the diamond for an arrow on screen."):format(what,
+  PW:Print(("%s marked on your map with a diamond: %s%s. Click the diamond for an arrow on screen."):format(what,
     p.dungeon and "" or (p.who or "?"), p.zone and ((p.dungeon and "" or ", ") .. p.zone) or ""))
   P.Draw()
   PW:Changed()
@@ -108,7 +108,8 @@ PW:On("PLAYER_ENTERING_WORLD", tidy)
 -- the pins on the world map
 ---------------------------------------------------------------------------
 local frames = {}
--- the game's diamond raid marker, greyed and tinted green: unlike any other map icon (user, 2026-12-04)
+-- the game's diamond raid marker, greyed and tinted: unlike any other map icon (user, 2026-12-04); its colour says
+-- what it leads to, the same as in the Key (user 2026-12-13: PW.W.SRC_COLOR, a trainer green)
 local DIAMOND = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_3"
 
 -- whether the game's own waypoint sits on this pin (then the game's pin shows there and ours steps aside)
@@ -177,9 +178,8 @@ local function pinFrame(i, parent)
   f.icon = f:CreateTexture(nil, "ARTWORK"); f.icon:SetAllPoints()
   f.icon:SetTexture(DIAMOND)
   if f.icon.SetDesaturated then f.icon:SetDesaturated(true) end
-  f.icon:SetVertexColor(0.2, 1, 0.3)
   f.hl = f:CreateTexture(nil, "HIGHLIGHT"); f.hl:SetAllPoints(); f.hl:SetTexture(DIAMOND); f.hl:SetBlendMode("ADD")
-  f.hl:SetVertexColor(0.4, 1, 0.5, 0.6)
+  f.hl:SetVertexColor(1, 1, 1, 0.4)
   f:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   f:SetScript("OnClick", function(self, button)
     if not self.key then return end
@@ -228,6 +228,8 @@ function P.Draw()
       i = i + 1
       local f = pinFrame(i, child)
       f.key = key
+      local c = PW.W.diamondColor(p.kind)
+      f.icon:SetVertexColor(c[1], c[2], c[3])
       f.px, f.py, f.placedS = x, y, nil
       placePin(f)
       f:Show()

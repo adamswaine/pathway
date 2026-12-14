@@ -11,6 +11,13 @@
 -- for raid bosses. Stats an item can't show (haste, expertise, spell penetration) are left out. Spell damage for
 -- one school counts for the schools a spec casts (PW.SCHOOLS).
 -- PW.BUILDS holds each spec's END-GAME (raid) priority.
+--
+-- 2026-12-13 (golden rule: ForeverDB first): every spec ForeverDB rates takes its weights from ForeverDB instead
+-- (PW.FDB_WEIGHTS, Data_BisWeights.lua, solved from its best-in-slot scores by tools/fetch_bis.py): Dungeons and Raiding
+-- use them as they are, Questing adds Pathway's own questing layer (QUEST_LAYER below). Since ForeverDB published them
+-- (2026-12-13, /bis/{spec} weights: tools/fetch_bis.py --published), Dungeons and Raiding use its pve weights and
+-- Questing its leveling weights; QUEST_LAYER is only for a spec without leveling weights. The Method.gg lists stay for
+-- the builds ForeverDB doesn't rate (Feral cat) and as each spec's worded priority.
 local _, NS = ...
 local PW = NS.PW
 local call = PW.call
@@ -296,11 +303,29 @@ PW.SCHOOLS = {
   SHAMAN = { ele = { nature = 1, fire = 0.3 } },
   PALADIN = { holy = { holy = 0.5 }, prot = { holy = 1 }, ret = { holy = 1 } },
 }
+-- ForeverDB's own shares first (2026-12-13, PW.FDB_WEIGHTS[class][spec].schools: Destruction Fire 0.9 and no Shadow,
+-- Elemental Nature 0.65, Arcane 0.8); the table above where ForeverDB gives none (AoE farming, Holy healers)
 local function schoolsOf(class, specKey, actKey)
+  local f = actKey ~= "aoe" and PW.FDB_WEIGHTS and PW.FDB_WEIGHTS[class or ""] and PW.FDB_WEIGHTS[class][specKey]
+  if f and actKey == "quest" and f.lschools and next(f.lschools) then return f.lschools end
+  if f and f.schools and next(f.schools) then return f.schools end
   local c = PW.SCHOOLS[class or ""]
   if not c then return nil end
   return actKey == "aoe" and c.aoe or c[specKey]
 end
+
+-- Questing on top of ForeverDB's weights (Pathway's estimate, 2026-12-13): ForeverDB rates gear for group content, with
+-- Stamina at 0.1 for every damage dealer; solo you take the hits and drink between pulls, so Stamina, Intellect and
+-- Spirit count at least this much (per point of the main stat), and hit half (same-level mobs: a lower hit cap)
+local QUEST_LAYER = {
+  caster = { sta = 0.5, int = 0.6, spi = 0.3 },   -- user 2026-12-04: 41 Int + 36 Sta for 74 spell damage cost too much mana and health
+  physical = { sta = 0.4 },
+  healer = { sta = 0.3 },
+  tank = {},
+}
+local QUEST_HIT = 0.5
+PW.QUEST_LAYER, PW.QUEST_HIT = QUEST_LAYER, QUEST_HIT
+local FDB_SOURCE = "Data from ForeverDB.net (https://foreverdb.net): its published stat weights"
 
 local function specOf(class, key)
   for _, b in ipairs(PW.BUILDS[class or ""] or {}) do if b.key == key then return b end end
@@ -328,7 +353,22 @@ function PW.BuildFor(class, specKey, actKey)
     lv = { priority = spec.priority, w = spec.w, source = spec.source, unverified = spec.unverified, ownRole = true }
   end
   local src, w, lessSta
-  if actKey == "raid" then
+  local fdb = PW.FDB_WEIGHTS and PW.FDB_WEIGHTS[class] and PW.FDB_WEIGHTS[class][specKey]
+  local layer
+  if fdb and actKey ~= "aoe" then
+    w = copy(fdb.w)
+    src = { source = FDB_SOURCE }
+    if actKey == "quest" and fdb.lw and next(fdb.lw) then
+      -- ForeverDB's own leveling weights (published 2026-12-13: what its addon uses below the cap; Stamina 0.8)
+      w = copy(fdb.lw)
+      src.source = src.source .. "; its leveling weights for Questing"
+    elseif actKey == "quest" then
+      layer = QUEST_LAYER[PW.RoleGroup(spec.role)] or {}
+      for k, v in pairs(layer) do if (w[k] or 0) < v then w[k] = v end end
+      if w.hit then w.hit = w.hit * QUEST_HIT end
+      src.source = src.source .. "; Questing adds Pathway's estimate (more Stamina, Intellect and Spirit solo, half hit)"
+    end
+  elseif actKey == "raid" then
     src, w = spec, copy(spec.w)
   elseif actKey == "aoe" then
     local aoe = PW.AOE[class]
@@ -352,8 +392,8 @@ function PW.BuildFor(class, specKey, actKey)
   if addArmor then w.armor = w.sta * PW.ARMOR_PER_STA end
   if actKey == "raid" and spec.careful and PW.HasTalent("Careful Aim") then for k, v in pairs(spec.careful) do w[k] = v end end
   if actKey ~= "raid" and class == "HUNTER" and PW.HasTalent("Careful Aim") then w.int = math.max(w.int or 0, w.agi or 0) end
-  local priority = src.priority
-  if actKey == "dungeon" and w.hit then priority = priority .. ", plus some hit for dungeon bosses" end
+  local priority = src.priority or ("ForeverDB's weights: " .. PW.WeightText(w))
+  if actKey == "dungeon" and w.hit and not fdb then priority = priority .. ", plus some hit for dungeon bosses" end
   if lessSta then priority = priority .. "; Stamina counts half in a group" end
   if addArmor then priority = priority .. "; armour counts as part Stamina" end
   -- the player's own weights (Advanced: stat weights) on top of the suggested ones

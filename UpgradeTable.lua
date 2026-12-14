@@ -21,10 +21,11 @@ PW.UpgradeTable = T
 
 -- the sources, each with its colour: the heading, a line under it, and a tint on its cells
 local COLS = {
-  { key = "ah", label = "Auction House", color = { 0.35, 0.65, 1 } },
-  { key = "vendor", label = "Vendor", color = { 1, 0.6, 0.25 } },
-  { key = "quest", label = "Quest", color = { 1, 0.85, 0.2 } },
-  { key = "drop", label = "Drop", color = { 0.75, 0.5, 1 } },
+  -- (the colours: Widgets.lua's, the same as each source's diamond)
+  { key = "ah", label = "Auction House", color = PW.W.SRC_COLOR.ah },
+  { key = "vendor", label = "Vendor", color = PW.W.SRC_COLOR.vendor },
+  { key = "quest", label = "Quest", color = PW.W.SRC_COLOR.quest },
+  { key = "drop", label = "Drop", color = PW.W.SRC_COLOR.drop },
 }
 -- (ROW_H 30, the icons 26, the gaps between slots 6: 17 rows with rings and trinkets one per slot, user 2026-12-09;
 -- rows still grow into the room the window has, up to ROW_H_MAX)
@@ -343,7 +344,7 @@ local function build()
     local out = {}
     -- (only the sources shown: without QuestieDB, just the Auction House)
     for _, c in ipairs(columns()) do out[#out + 1] = { W.swatch(c.color[1], c.color[2], c.color[3]) .. "  " .. c.label, "where it comes from" } end
-    for _, l in ipairs(W.actionKeyLines("an Auction House item", "vendor, quest giver, dungeon or mob")) do out[#out + 1] = l end
+    for _, l in ipairs(W.actionKeyLines("an Auction House item", "vendor, quest giver, dungeon or mob", { "vendor", "quest", "drop" })) do out[#out + 1] = l end
     out[#out + 1] = { GREEN .. "+2.5%|r", "how much better your gear gets: you can have it now" }
     out[#out + 1] = { WARN .. "+2.5%|r", "for later: above your level, or more gold than you have" }
     out[#out + 1] = { RED .. "Lvl 40|r", "the level you can use it from" }
@@ -393,7 +394,7 @@ local function paintCell(c, u, res, set, row, slot, color)
   setFit(c.price, u.now and info.price or (RED .. "Lvl " .. info.needLvl .. "|r"))
   c.pct:SetText(W.pctText(u, info.ok))
   local on = listed(u)
-  c.act.icon:SetTexture(on and TICK or (u.src and DIAMOND or LIST_ICON))
+  W.tintIcon(c.act.icon, on and TICK or (u.src and DIAMOND or LIST_ICON), u.src and u.src.kind)
   c.bg:SetColorTexture(r, g, b, 0.09)
   c.tried:SetShown(tried == true); c.triedEdge:SetShown(tried == true)
   c.isTried = tried == true
@@ -464,7 +465,7 @@ local function paintSavedCell(c, e, st, res, set, color)
   local t = PW.Saved.Target(e, st)
   if t then
     c.u = t
-    c.act:Show(); c.act.icon:SetTexture(listed(t) and TICK or LIST_ICON)
+    c.act:Show(); W.tintIcon(c.act.icon, listed(t) and TICK or LIST_ICON)
   end
 end
 -- the saved view's rows (user 2026-12-09: the Saved tab while expanded shows the saved items in the table's columns):

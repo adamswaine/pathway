@@ -94,6 +94,81 @@ local NO_ARMOR_TYPE = { neck = true, ring = true, trinket = true, back = true }
 local SOURCE_LIST = 14  -- per source in a slot's lists (the all-slots table's one-slot view): this many now, one later
 local RELIC = { PALADIN = 7, DRUID = 8, SHAMAN = 9 }   -- libram, idol, totem (armour subclasses)
 
+local STANDING = { Hated = 1, Hostile = 2, Unfriendly = 3, Neutral = 4, Friendly = 5, Honored = 6, Revered = 7, Exalted = 8 }
+-- specialisations by their name in a tooltip: the spell a player has once they've chosen it
+PW.SPEC_SPELL = { ["Dragonscale Leatherworking"] = 10656, ["Elemental Leatherworking"] = 10658,
+  ["Tribal Leatherworking"] = 10660, Armorsmith = 9788, Weaponsmith = 9787, ["Master Swordsmith"] = 17039,
+  ["Master Hammersmith"] = 17040, ["Master Axesmith"] = 17041, ["Gnomish Engineer"] = 20219, ["Goblin Engineer"] = 20222 }
+
+-- your PvP rank, 0 none .. 14 (UnitPVPRank: 0, or 5 for the first rank)
+local function pvpRank()
+  local r = call(UnitPVPRank, "player")
+  return (type(r) == "number" and r >= 5) and (r - 4) or 0
+end
+-- a reputation you're short of (faction you haven't met: Neutral at best; unknown is not "none needed")
+local function repShort(fac, need, id)
+  return need and (PW.Standing and PW.Standing(fac, id) or 4) < need
+end
+-- does the player meet everything the item needs besides level, class and profession skill (user 2026-12-13, after
+-- Illiyana Moonblaze's Protector's Band, Silverwing Sentinels Honored, was offered with no warning)? Two layers, the
+-- stricter wins: the bundled sweep of Wowhead Forever's tooltips (PW.GEAR_REQ, tools/fetch_gear_reqs.py; ForeverDB's
+-- item data leaves some out) and ForeverDB's own (F.GEAR_REP), then the game's tooltip as read in ItemDetails (d).
+-- A "Requires" line Pathway doesn't understand blocks the item. Returns ok, reason.
+function PW.MeetsReqs(d, key)
+  local id = key and tonumber(tostring(key):match("^(%d+)"))
+  local b = id and PW.GEAR_REQ and PW.GEAR_REQ[id]
+  local f = id and PW.FDB and PW.FDB.GEAR_REP and PW.FDB.GEAR_REP[id]
+  if b and b.rep and repShort(b.rep[3], b.rep[2], b.rep[1]) then return false, b.rep[3] .. " " .. b.rep[4] end
+  if f and not (b and b.repside) and repShort(f[3], f[2], f[1]) then return false, tostring(f[3]) .. " " .. tostring(f[4]) end
+  -- (ForeverDB, 2026-12-13) one side only, and a reputation that differs by side
+  if b and (b.side or b.repside) then
+    local fac = call(UnitFactionGroup, "player")
+    local me = fac == "Alliance" and "A" or (fac == "Horde" and "H") or nil
+    if b.side and me and b.side ~= me then return false, (b.side == "A" and "Alliance" or "Horde") .. " only" end
+    local r = b.repside and me and b.repside[me]
+    if r and repShort(r[3], r[2], r[1]) then return false, tostring(r[3]) .. " " .. tostring(r[4]) end
+  end
+  if d and d.rep and repShort(d.rep[1], d.rep[2]) then return false, d.rep[1] end
+  local rank = math.max(b and b.rank or 0, d and d.rank or 0)
+  if rank > 0 and pvpRank() < rank then return false, "PvP rank " .. rank end
+  local spec = (d and d.spec) or (b and b.spec)
+  if spec and not call(IsPlayerSpell, spec) then return false, "specialisation" end
+  local races = (d and d.races) or (b and b.races)
+  if races then
+    local race = call(UnitRace, "player")
+    if race and not races:find(race, 1, true) then return false, "race" end
+  end
+  if b and b.classes then
+    local className = call(UnitClass, "player")
+    if className and not b.classes:find(className, 1, true) then return false, "class" end
+  end
+  if (d and d.other) or (b and b.other) then return false, "other" end
+  return true
+end
+
+-- your standing with every faction some gear needs, and your PvP rank: part of the saved list's key, so reaching a
+-- standing offers what it opens (and the list is worked out again)
+local reqFactions
+function PW.ReqsSignature()
+  if not reqFactions then
+    reqFactions = {}
+    local seen = {}
+    for _, r in pairs(PW.GEAR_REQ or {}) do
+      if r.rep and not seen[r.rep[3]] then seen[r.rep[3]] = true; reqFactions[#reqFactions + 1] = { r.rep[3], r.rep[1] } end
+      for _, x in pairs(r.repside or {}) do
+        if x[3] and not seen[x[3]] then seen[x[3]] = true; reqFactions[#reqFactions + 1] = { x[3], x[1] } end
+      end
+    end
+    for _, r in pairs(PW.FDB and PW.FDB.GEAR_REP or {}) do
+      if r[3] and not seen[r[3]] then seen[r[3]] = true; reqFactions[#reqFactions + 1] = { r[3], r[1] } end
+    end
+    table.sort(reqFactions, function(a, b) return a[1] < b[1] end)
+  end
+  local out = { tostring(pvpRank()) }
+  for _, f in ipairs(reqFactions) do out[#out + 1] = tostring(PW.Standing and PW.Standing(f[1], f[2]) or "-") end
+  return table.concat(out, "")
+end
+
 -- can this class wear it? (armour type by level, weapon types, shields, held items, relics; cloaks for everyone)
 local function usable(gear, class, group, classID, subID, level)
   if not group then return false end
@@ -119,6 +194,11 @@ local STAT_KEYS = {
   ITEM_MOD_ATTACK_POWER_SHORT = "ap", ITEM_MOD_RANGED_ATTACK_POWER_SHORT = "rap",
   ITEM_MOD_DAMAGE_PER_SECOND_SHORT = "dps", ITEM_MOD_MANA_REGENERATION_SHORT = "mp5",
   ITEM_MOD_DEFENSE_SKILL_RATING_SHORT = "def", RESISTANCE0_NAME = "armor",
+  -- one school's spell damage as a stat (2026-12-13: Forever returns these from GetItemStats, ~720 items in Char
+  -- Ledger; the Equip: line was the only way in before)
+  ITEM_MOD_ARCANE_DAMAGE_DONE_SHORT = "sp_arcane", ITEM_MOD_FIRE_DAMAGE_DONE_SHORT = "sp_fire",
+  ITEM_MOD_FROST_DAMAGE_DONE_SHORT = "sp_frost", ITEM_MOD_SHADOW_DAMAGE_DONE_SHORT = "sp_shadow",
+  ITEM_MOD_NATURE_DAMAGE_DONE_SHORT = "sp_nature", ITEM_MOD_HOLY_DAMAGE_DONE_SHORT = "sp_holy",
 }
 -- Equip: lines, most specific first (spell hit/crit before melee, ranged AP before AP)
 local EQUIP = {
@@ -131,10 +211,11 @@ local EQUIP = {
   { "damage done by Shadow spells and effects by up to (%d+)", "sp_shadow" },
   { "damage done by Nature spells and effects by up to (%d+)", "sp_nature" },
   { "damage done by Holy spells and effects by up to (%d+)", "sp_holy" },
-  { "chance to hit with spells by (%d+)%%", "hit" }, { "critical strike with spells by (%d+)%%", "crit" },
+  -- (percentages may have a decimal: Forever writes "Improves your chance to hit by 1.0%." (2026-12-13: read as no hit))
+  { "chance to hit with spells by (%d+%.?%d*)%%", "hit" }, { "critical strike with spells by (%d+%.?%d*)%%", "crit" },
   { "%+(%d+) [Rr]anged [Aa]ttack [Pp]ower", "rap" }, { "[Ii]ncreases ranged attack power by (%d+)", "rap" },
   { "%+(%d+) [Aa]ttack [Pp]ower", "ap" }, { "[Ii]ncreases attack power by (%d+)", "ap" },
-  { "critical strike by (%d+)%%", "crit" }, { "chance to hit by (%d+)%%", "hit" },
+  { "critical strike by (%d+%.?%d*)%%", "crit" }, { "chance to hit by (%d+%.?%d*)%%", "hit" },
   { "(%d+) mana per 5 sec", "mp5" }, { "Increased Defense %+(%d+)", "def" },
 }
 
@@ -216,7 +297,8 @@ end
 -- tooltip was read again, part of a ~5 s wait for the Upgrades tab). An item's stats never change; ITEM_CACHE_V is
 -- raised whenever what's read from an item changes, which starts the saved cache afresh. Items skipped because the
 -- game never loaded them (skip) aren't saved: they may load next session.
-local ITEM_CACHE_V = 2   -- 2: spell damage for one school (2026-12-04)
+local ITEM_CACHE_V = 4   -- 4: hit/crit with a decimal, school damage stats (2026-12-13); 2: spell damage for one school (2026-12-04); 3: reputation, PvP rank, races, other
+-- "Requires" lines (2026-12-13, Protector's Band offered without its Silverwing Sentinels Honored)
 local cache, tries, skip = {}, {}, {}
 local GIVE_UP = 3   -- an item the game hasn't loaded after this many asks is skipped (some versions never load)
 local function savedItems()
@@ -231,7 +313,7 @@ end
 -- took in memory, measured 2026-12-04). They are filled in only when something reads them: filling them in for every
 -- item on the session's first search took ~0.4 s and ~34 MB of garbage (measured 2026-12-04), and most of those
 -- items are never shown. _k is the item's key, kept so the fields can be worked out.
-local SAVED_FIELDS = { "name", "q", "req", "stats", "classes", "needs" }
+local SAVED_FIELDS = { "name", "q", "req", "stats", "classes", "needs", "rep", "rank", "races", "spec", "other" }
 -- classID and subID too (2026-12-05: without them a saved item failed the can-you-use-it check, so a staff in your
 -- bags seen on the Auction House in an earlier session never counted as yours, and the same staff was offered to buy)
 local LAZY_FIELDS = { link = true, icon = true, group = true, classID = true, subID = true }
@@ -440,7 +522,7 @@ function PW.ItemDetails(key, link, patient)
   local fromStats = {}
   for k in pairs(stats) do fromStats[k] = true end
   local lines, title = tooltipLines(link)
-  local classes, needs
+  local classes, needs, rep, rank, races, spec, other
   for i, t in ipairs(lines) do
     if i > 1 then
       if t:find("^Equip:") then
@@ -455,16 +537,35 @@ function PW.ItemDetails(key, link, patient)
         stats.armor = tonumber(t:match("^(%d+)"))   -- scored outside raids (PW.BuildFor), shown when trying items on
       elseif t:find("^Classes:") then
         classes = t:sub(9)
-      else
-        local prof, rank = t:match("^Requires (.+) %((%d+)%)$")
-        if prof then needs = { prof, tonumber(rank) } end
+      elseif t:find("^Races:") then
+        races = t:sub(8)
+      elseif t:find("^Requires ") then
+        -- every requirement line the game shows (user 2026-12-13: "holistically"): a profession, a reputation, a PvP
+        -- rank, a specialisation; a line not understood is kept in other and the item is not offered
+        local req = t:sub(10)
+        local prof, n = req:match("^(.+) %((%d+)%)$")
+        local fac, st = req:match("^(.+) %- (%a+)$")
+        if req:find("^Level %d+$") then
+          -- (the level comes from GetItemInfo)
+        elseif fac and STANDING[st] then
+          if not rep or STANDING[st] > rep[2] then rep = { fac, STANDING[st] } end
+        elseif req:match("%(Rank (%d+)%)$") then
+          rank = math.max(rank or 0, tonumber(req:match("%(Rank (%d+)%)$")))
+        elseif prof and not prof:find(" / ", 1, true) then
+          needs = { prof, tonumber(n) }
+        elseif PW.SPEC_SPELL and PW.SPEC_SPELL[req] then
+          spec = PW.SPEC_SPELL[req]
+        else
+          other = other or {}
+          other[#other + 1] = req
+        end
       end
     end
   end
   PW.detailReads = (PW.detailReads or 0) + 1
   c = { name = (type(title) == "string" and title ~= "" and title) or name, q = quality, req = req or 0,
     group = GROUP[equipLoc or ""], classID = classID, subID = subID, icon = icon, stats = stats, classes = classes,
-    needs = needs, link = link }
+    needs = needs, rep = rep, rank = rank, races = races, spec = spec, other = other, link = link }
   cache[key] = c
   return c
 end
@@ -546,12 +647,13 @@ local running, again = false, false
 -- opening the Upgrades tab used to re-score every Auction House item each time, which lagged)
 -- bumped when the advice itself changes, so a saved list from older code isn't reused (2026-12-04: after an update
 -- the old list was kept, as nothing it depends on had changed)
-local ADVICE_V = 17   -- 17: rings and trinkets one row per slot; 16: lists up to 14 + 1 (one per row of the table); 15: each source's list per row (sourceLists, the expanded view's one-slot view; user 2026-12-09 saw one per source from the saved older list); 14: each row's best per source; 10: each set compared with the best gear you own for it; 11: and that gear per slot (bestOwned); 12: saved items keep their type; 13: random-bonus drops, quests far above you for later, caster crit and mp5
+local ADVICE_V = 22   -- 22: ForeverDB's published weights, item requirements and quest limits (2026-12-14); 21: each set keeps its off hand's score (oh) for item tooltips (2026-12-13); 20: ForeverDB stat weights for every spec it rates (2026-12-13); 19: hit/crit "1.0%" lines and school damage stats read (2026-12-13); 18: item requirements (reputation, PvP rank, races; 2026-12-13: the old list still offered Silverwing bracers after a reload); 17: rings and trinkets one row per slot; 16: lists up to 14 + 1 (one per row of the table); 15: each source's list per row (sourceLists, the expanded view's one-slot view; user 2026-12-09 saw one per source from the saved older list); 14: each row's best per source; 10: each set compared with the best gear you own for it; 11: and that gear per slot (bestOwned); 12: saved items keep their type; 13: random-bonus drops, quests far above you for later, caster crit and mp5
 local function inputsKey(class, level, builds, profs)
   local at, source = PW:PriceAge()
   local parts = { "v" .. ADVICE_V, tostring(class), tostring(level), tostring(at), tostring(source) }
   for slot = 1, 18 do parts[#parts + 1] = call(GetInventoryItemLink, "player", slot) or "-" end
   parts[#parts + 1] = PW.OwnedSignature and PW.OwnedSignature() or ""   -- gear in your bags and bank
+  parts[#parts + 1] = PW.ReqsSignature and PW.ReqsSignature() or ""   -- standings and PvP rank that gate gear
   for _, b in ipairs(builds) do
     parts[#parts + 1] = b.key
     local ks = {}
@@ -641,10 +743,10 @@ function PW:Recompute(force)
     return
   end
 
-  local function wearable(d)
+  local function wearable(d, key)
     if d.classes and className and not d.classes:find(className, 1, true) then return false end
-    if d.needs then return (profs[d.needs[1]] or 0) >= d.needs[2] end
-    return true
+    if d.needs and (profs[d.needs[1]] or 0) < d.needs[2] then return false end
+    return PW.MeetsReqs(d, key or rawget(d, "_k") or (d.link and PW.keyOf(d.link)))
   end
 
   -- per part: wall time, frames it was spread over, Lua memory allocated (garbage the game has to collect)
@@ -969,7 +1071,7 @@ function PW:Recompute(force)
         end
       end
       res.sets[#res.sets + 1] = { key = set.key, title = set.title, rows = rows, build = set.build, total = total, w = w,
-        bestOwned = bestOwned }
+        bestOwned = bestOwned, oh = oh and oh.score or 0 }   -- (oh: a one-hander's off hand, for any item's tooltip)
       coroutine.yield()
     end
   end, function()
@@ -1018,3 +1120,154 @@ PW:On("QUEST_TURNED_IN", function()
   cd.questsDone = (cd.questsDone or 0) + 1
   if onScreen() then PW:Recompute() end
 end)
+
+
+---------------------------------------------------------------------------
+-- Pathway on every item's tooltip (user 2026-12-13: "similar to how the BiS addon does it": in the bags, the bank,
+-- a vendor, loot or a link, whether the item is better for each build you've set up, without opening Upgrades).
+-- Measured against the last worked-out list (PW.result): each build's weights, the best you own for that slot and
+-- the whole gear's score, the same sums as the Upgrades rows. Nothing new is worked out on hover.
+---------------------------------------------------------------------------
+-- one item against every build: { title, gain, pct, over, vs, ok, why } per build, or nil, why
+-- the list to measure against: this session's, else the last one worked out or saved for this character (2026-12-13:
+-- nothing showed after a restart until Upgrades was opened; the saved one is fine for a tooltip: weights and scores)
+local function tipResult(class)
+  local function good(r) return type(r) == "table" and type(r.sets) == "table" and #r.sets > 0 and (r.class == nil or r.class == class) end
+  if good(PW.result) then return PW.result end
+  if good(PW.lastDone) then return PW.lastDone end
+  local cd = PW.CharData and PW:CharData()
+  if cd and good(cd.upgrades) then return cd.upgrades end
+end
+function PW.TipEval(link)
+  local _, class = call(UnitClass, "player")
+  local res = tipResult(class)
+  if not link then return nil, "no item" end
+  if not res then return nil, "no list yet" end
+  local key = PW.keyOf and PW.keyOf(link)
+  if not key then return nil, "no item key" end
+  local d = PW.ItemDetails(key, link)
+  if not d then return nil, "item not loaded" end
+  if not d.group then return nil, "not gear" end
+  local level = call(UnitLevel, "player") or 1
+  if not usable(PW:ClassGear(class), class, d.group, d.classID, d.subID, 60) then return nil, "not for your class" end
+  -- what keeps you from it: a class or profession line, a reputation, a PvP rank, your level
+  local why
+  local className = call(UnitClass, "player")
+  if d.classes and className and not d.classes:find(className, 1, true) then return nil, "not for your class" end
+  if d.needs and (myProfessions()[d.needs[1]] or 0) < d.needs[2] then why = "needs " .. d.needs[1] .. " " .. d.needs[2] end
+  local meets, need = PW.MeetsReqs(d, key)
+  if not meets then why = "needs " .. tostring(need) end
+  if not why and (d.req or 0) > level then why = "from level " .. d.req end
+  local rowG = (d.group == "onehand" or d.group == "twohand") and "weapons" or d.group
+  local out = {}
+  for _, st in ipairs(res.sets) do
+    local w = st.w
+    if type(w) == "table" then
+      local mine = score(d.stats or {}, w, d.group)
+      if rowG == "weapons" and d.group ~= "twohand" then mine = mine + (st.oh or 0) end
+      -- the row it would go in: for rings and trinkets, the weaker of your two
+      local cur, vs, vsWhere, found = nil, nil, nil, false
+      for _, row in ipairs(st.rows or {}) do
+        if row.group == rowG or row.group == rowG .. "1" or row.group == rowG .. "2" then
+          found = true
+          local sc = row.score or 0
+          if cur == nil or sc < cur then cur, vs, vsWhere = sc, row.worn and row.worn.name, row.where end
+        end
+      end
+      if found then
+        cur = cur or 0
+        local gain = mine - cur
+        local whole = math.max(st.total or 0, 20)
+        out[#out + 1] = { title = st.title, gain = gain, same = vs ~= nil and vs == d.name,
+          pct = math.floor(gain / whole * 1000 + 0.5) / 10,
+          over = cur > 0.5 and math.floor(gain / cur * 100 + 0.5) or nil, vs = vs, vsWhere = vsWhere, ok = why == nil }
+      end
+    end
+  end
+  if #out == 0 then return nil end
+  return out, why
+end
+
+-- the lines for a tooltip
+function PW.TipLines(link)
+  local list, why = PW.TipEval(link)
+  PW.lastTipWhy = list and ("shown: " .. #list .. " build(s)" .. (why and (", " .. why) or "")) or tostring(why or "nothing to compare")
+  if not list and why == "no list yet" then
+    -- nothing worked out for this character yet: say how to get it
+    return { { "|TInterface\\AddOns\\Pathway\\Media\\Pathway:14:14|t |cffffd100Pathway|r",
+      "|cff999999open Upgrades once to compare|r" } }
+  end
+  if not list then return nil end
+  -- the Upgrades rows' own block for each build it's better for (user 2026-12-13 screenshot: "Pathway  Arcane ·
+  -- Dungeons", "Small upgrade  +1.8% gear", the bar and "+40% over ..."), best first; a grey line for each build
+  -- it isn't, under them
+  table.sort(list, function(a, b) return a.gain > b.gain end)
+  local lines, worse = {}, {}
+  for _, e in ipairs(list) do
+    if e.gain > 0.5 and not e.same then
+      local u = { pct = e.pct, over = e.over, gain = e.gain }
+      local extra = (not e.ok and why) and { { "|cffff4040" .. why:gsub("^%l", string.upper) .. "|r", "" } } or nil
+      for _, l in ipairs(PW.W.tierLines(u, { title = e.title }, e.vs and { name = e.vs } or nil, e.vsWhere, e.ok, extra)) do
+        lines[#lines + 1] = l
+      end
+    else
+      worse[#worse + 1] = e
+    end
+  end
+  if #lines == 0 then
+    lines[1] = { "|TInterface\\AddOns\\Pathway\\Media\\Pathway:14:14|t |cffffd100Pathway|r", "" }
+  end
+  for _, e in ipairs(worse) do
+    lines[#lines + 1] = { "|cff999999" .. e.title .. "|r", "|cff999999" .. (e.same and "what you have"
+      or ("not an upgrade over " .. (e.vs or "yours"))) .. "|r" }
+  end
+  return lines
+end
+
+-- added to the game's item tooltips (not on Pathway's own rows: they already show their block)
+local function addTo(tt, data)
+  if not (tt and tt.GetItem) or (PathwayDB and PathwayDB.itemTips == false) then return end
+  local owner = tt.GetOwner and tt:GetOwner()
+  if owner and (owner.tierLines or owner.pwItem) then return end
+  local ok, _, link = pcall(tt.GetItem, tt)
+  -- (the tooltip's data when GetItem has nothing yet, as Auctionator and CraftProfit read it)
+  if not link and type(data) == "table" then
+    link = data.hyperlink
+    if not link and data.id then ok, link = true, select(2, call(C_Item and C_Item.GetItemInfo or GetItemInfo, data.id)) end
+    ok = link ~= nil
+  end
+  PW.tipCalls = (PW.tipCalls or 0) + 1
+  if not (ok and link) then PW.lastTipWhy = "no link from the tooltip"; return end
+  local lines = PW.TipLines(link)
+  if not lines then return end
+  local first = (tt.NumLines and tt:NumLines() or 0) + 1
+  for _, l in ipairs(lines) do tt:AddDoubleLine(l[1], l[2], 1, 1, 1, 1, 1, 1) end
+  local last = (tt.NumLines and tt:NumLines() or 0)
+  if PW.W and PW.W.tooltipBlock and last >= first then PW.W.tooltipBlock(tt, first, last) end
+  tt:Show()
+end
+PW.TipAddTo = addTo   -- (for tests)
+local hooked = false
+local function hookTips()
+  if hooked then return end
+  hooked = true
+  PW.tipHook = "OnTooltipSetItem"
+  local proc = rawget(_G, "TooltipDataProcessor")
+  local enum = rawget(_G, "Enum")
+  if proc and proc.AddTooltipPostCall and enum and enum.TooltipDataType and enum.TooltipDataType.Item then
+    PW.tipHook = "TooltipDataProcessor"
+    proc.AddTooltipPostCall(enum.TooltipDataType.Item, function(tt, data)
+      if tt == GameTooltip or tt == rawget(_G, "ItemRefTooltip") then
+        local ok, err = pcall(addTo, tt, data)
+        if not ok then PW.lastTipWhy = "error: " .. tostring(err) end
+      end
+    end)
+  else
+    for _, tt in ipairs({ GameTooltip, rawget(_G, "ItemRefTooltip") or false }) do
+      if tt and tt.HookScript then pcall(tt.HookScript, tt, "OnTooltipSetItem", addTo) end
+    end
+  end
+end
+PW:On("PLAYER_LOGIN", hookTips)
+if IsLoggedIn and IsLoggedIn() then hookTips() end
+

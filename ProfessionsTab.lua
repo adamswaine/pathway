@@ -201,7 +201,7 @@ local function buildPage(pf)
   goldFs = text(page, ROW_FONT, "RIGHT"); goldFs:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD - 4, -14)
   -- the Key (user 2026-12-09): what the row icons mean, left of your gold
   page.key = Widgets.keyButton(page, function()
-    local out = Widgets.actionKeyLines("into the profession's folder", "the trainer, vendor or quest giver")
+    local out = Widgets.actionKeyLines("into the profession's folder", "the trainer, vendor or quest giver", { "trainer", "vendor", "quest", "drop" })
     out[#out + 1] = GREY .. "Each icon's own tooltip says exactly what it adds.|r"
     return out
   end)
@@ -719,7 +719,7 @@ function setLines(list)
             -- (a row with money outside the shopping list: the icon left of the money, as the text button was)
             local iMoney = not e.shop and not e.cols and not e.costCol and ((e.right and e.right ~= "") or e.right2)
             l.ibtn:ClearAllPoints(); l.ibtn:SetPoint("RIGHT", l, "RIGHT", iMoney and -(RW + 6) or -4, 0)
-            l.ibtn.tex:SetTexture(e.button.icon or Widgets.LIST_ICON)
+            Widgets.tintIcon(l.ibtn.tex, e.button.icon or Widgets.LIST_ICON, e.button.kind)
             l.ibtn.act = e.button.onClick; l.ibtn.tipLines = e.button.tip; l.ibtn.label = e.button.text
             l.ibtn.tick:SetShown(e.button.on == true)
             if l.ibtn.SetFrameLevel then l.ibtn:SetFrameLevel((l.GetFrameLevel and l:GetFrameLevel() or 0) + 2) end
@@ -846,7 +846,7 @@ end
 local function waypointButton(pinKey, src, name, icon, id, what, label, forWhat)
   local onMap = PW.Pins.Has(pinKey)
   -- (an icon: the diamond, a tick on it once it's on your map; user 2026-12-09, the Key says what it is)
-  return { text = onMap and "Waypoint Added" or (label or "Add waypoint"), icon = Widgets.DIAMOND, on = onMap,
+  return { text = onMap and "Waypoint Added" or (label or "Add waypoint"), icon = Widgets.DIAMOND, kind = src and src.kind or "trainer", on = onMap,
     onClick = function()
       if PW.Pins.Has(pinKey) then PW.Pins.Remove(pinKey)
       else
@@ -858,7 +858,7 @@ local function waypointButton(pinKey, src, name, icon, id, what, label, forWhat)
     tip = (function()
       local t = { what.head or what[1], what.head and (what[1] .. (what[2] and (", " .. what[2]) or "")) or what[2] }
       if what.more then t[#t + 1] = what.more end
-      t[#t + 1] = onMap and "On your map (a green diamond). Click to take it off." or ("Click to mark " .. what[3] .. " on your map.")
+      t[#t + 1] = onMap and "On your map (its diamond). Click to take it off." or ("Click to mark " .. what[3] .. " on your map.")
       return t
     end)() }
 end
@@ -1402,7 +1402,9 @@ local function paintProfessions()
         list[#list + 1] = { icon = b[4] and itemIcon(b[4][1]) or p.icon, left = ("%d-%d   %s"):format(b[1], b[2], short),
           -- your band's bar is filled to your skill; the next band's is empty (user 2026-12-05: no "you are here" text)
           bar = { b[1], b[2], i == ci and p.rank or nil }, chevron = clickable or nil,
-          tip = { ("%d-%d"):format(b[1], b[2]), b[3], i == ci and ("Your skill: " .. p.rank .. ".") or "The next band.",
+          tip = { ("%d-%d"):format(b[1], b[2]), b[3],
+            PW.ZonesTooHigh(b[3]) and (RED .. "Above your level: " .. PW.ZonesTooHigh(b[3]) .. ".|r") or nil,
+            i == ci and ("Your skill: " .. p.rank .. ".") or "The next band.",
             clickable and ("Click to see what " .. (g.see or "grows") .. " there.") or nil,
             g.tip and (GREY .. g.tip .. "|r") or nil, g.source and (GREY .. "Source: " .. g.source .. ".|r") or nil,
             b.fdb and (GREY .. "Zones: the most to gather in this range (ForeverDB, from Classic's spawns until players see them in Forever). " .. FDB_CREDIT .. "|r") or nil },
@@ -1418,7 +1420,9 @@ local function paintProfessions()
           list[#list + 1] = { icon = itemIcon(id), left = later and (GREY .. nameOf(id) .. "|r") or nameOf(id), dim = later or nil,
             right = prices and prices[id] and money(prices[id]) or "",
             tip = sk and { nameOf(id), later and (RED .. "Needs " .. p.name .. " " .. sk .. ".|r") or { "Needs", p.name .. " " .. sk },
-              zone and { "Grows most in", zone } or nil, GREY .. "Skill and zone: Wowhead Forever.|r" } or nil }
+              zone and { "Grows most in", zone } or nil,
+              PW.ZonesTooHigh(zone) and (RED .. "Above your level: " .. PW.ZonesTooHigh(zone) .. ".|r") or nil,
+              GREY .. "Skill and zone: Wowhead Forever.|r" } or nil }
         end
       end
     else
@@ -1435,9 +1439,12 @@ local function paintProfessions()
         local tip
         if e.skill then
           tip = { nameOf(e.id), e.later and (RED .. "Needs " .. p.name .. " " .. e.skill .. ".|r") or { "Needs", p.name .. " " .. e.skill },
-            e.zone and { "Grows most in", e.zone } or nil, GREY .. "Skill and zone: Wowhead Forever.|r" }
+            e.zone and { "Grows most in", e.zone } or nil,
+            PW.ZonesTooHigh(e.zone) and (RED .. "Above your level: " .. PW.ZonesTooHigh(e.zone) .. ".|r") or nil,
+            GREY .. "Skill and zone: Wowhead Forever.|r" }
         else
-          tip = { nameOf(e.id), { "Skill", ("%d-%d"):format(e.band[1], e.band[2]) }, (e.band[3]:gsub("%s*%b()", "")) }
+          tip = { nameOf(e.id), { "Skill", ("%d-%d"):format(e.band[1], e.band[2]) }, (e.band[3]:gsub("%s*%b()", "")),
+            PW.ZonesTooHigh(e.band[3]) and (RED .. "Above your level: " .. PW.ZonesTooHigh(e.band[3]) .. ".|r") or nil }
         end
         tip[#tip + 1] = GREY .. "The price is the cheapest listing on your Auction House; selling a stack may take a while.|r"
         list[#list + 1] = { icon = itemIcon(e.id), left = e.later and (GREY .. nameOf(e.id) .. "|r") or nameOf(e.id), dim = e.later or nil,
@@ -2045,7 +2052,9 @@ PW:On("BAG_UPDATE_DELAYED", function() PW.bagGen = (PW.bagGen or 0) + 1; PW:Pain
 -- the tab (ForeverCore) or the title-bar button (without it)
 ---------------------------------------------------------------------------
 local function onSelect()
-  pickOpen()
+  -- reopened on our page (K pressed while it showed): the profession picked in it stays; otherwise the one the game's
+  -- window is on
+  if PW._profKeep then PW._profKeep = nil else pickOpen() end
   pcall(PW.ThemeProfessions)
   PW:PaintProfessions()
 end
@@ -2088,16 +2097,20 @@ local function ensure()
     if usingCore or not page:IsShown() or resizing or busy() then return end
     local w = pf:GetWidth()
     if type(w) == "number" and math.abs(w - CORE_W) > 0.5 then
-      nativeW = nativeW or w
+      nativeW = w
       resizing = true; pf:SetWidth(CORE_W); resizing = false
       tellLayout(CORE_W)
       if PW.PaintProfessions then PW:PaintProfessions() end
     end
   end
+  -- the game's own width is kept (not forgotten once used): the window came back at 850 with the game's page in it when
+  -- it was already that wide as ours showed (user 2026-12-11: K, then K again, the game's tabs were "expanded")
   local function narrow()
     if usingCore or not nativeW or busy() then return end
-    resizing = true; pf:SetWidth(nativeW); resizing = false
-    nativeW = nil
+    local w = pf:GetWidth()
+    if type(w) == "number" and math.abs(w - nativeW) > 0.5 then
+      resizing = true; pf:SetWidth(nativeW); resizing = false
+    end
     tellLayout(nil)
   end
   PW._profWiden = widen   -- (for tests)
@@ -2121,7 +2134,9 @@ local function ensure()
   page:HookScript("OnHide", function() narrow(); retitle(false) end)
   if pf.HookScript then
     pf:HookScript("OnSizeChanged", function() if page:IsShown() then widen() end end)
-    pf:HookScript("OnHide", function() page:Hide() end)
+    -- closed with our page up (K, Escape): it comes back on our page next time, on the same profession
+    -- (user 2026-12-11: it reopened on another profession's tab)
+    pf:HookScript("OnHide", function() PW._profReopen = page:IsShown() or nil; page:Hide() end)
   end
 
   -- the game's side tabs (the overview, then one per profession), by the names other addons find them by
@@ -2158,9 +2173,21 @@ local function ensure()
   -- looked picked all the time; user 2026-12-11)
   local ref = natives[1]
   for _, t in ipairs(natives) do if t.GetChecked and not t:GetChecked() then ref = t break end end
-  local tab = CreateFrame("CheckButton", "PathwayProfessionsTab", (ref.GetParent and ref:GetParent()) or pf)
-  local rw, rh = ref:GetWidth(), ref:GetHeight()
-  tab:SetSize((type(rw) == "number" and rw > 0) and rw or 44, (type(rh) == "number" and rh > 0) and rh or 44)
+  local parent = (ref.GetParent and ref:GetParent()) or pf
+  -- first the game's own side tab, the one the Upgrades tab on the Character window is (user 2026-12-11: the two
+  -- looked different, this one with another picture and a yellow edge when not picked); a copy of a game tab's art
+  -- below only if the game has no such template
+  local tab
+  local okT, made = pcall(CreateFrame, "Button", "PathwayProfessionsTab", parent, "LargeSideTabButtonTemplate")
+  local blizz = okT and made and tbl(made.Icon) ~= nil and made.SetChecked ~= nil
+  if blizz then
+    tab = made
+  else
+    if okT and made then made:Hide() end
+    tab = CreateFrame("CheckButton", "PathwayProfessionsTab", parent)
+    local rw, rh = ref:GetWidth(), ref:GetHeight()
+    tab:SetSize((type(rw) == "number" and rw > 0) and rw or 44, (type(rh) == "number" and rh > 0) and rh or 44)
+  end
   tab:SetFrameStrata(ref.GetFrameStrata and ref:GetFrameStrata() or "MEDIUM")
   tab:SetFrameLevel(ref.GetFrameLevel and ref:GetFrameLevel() or 1)
   local function copyArt()
@@ -2246,7 +2273,14 @@ local function ensure()
     end
     return hasIcon
   end
-  local ok, hasIcon = pcall(copyArt)
+  local ok, hasIcon
+  if blizz then
+    tab.Icon:SetTexture(TAB_ICON)
+    if tab.SetFillToInterior then pcall(tab.SetFillToInterior, tab, true) end
+    ok, hasIcon = true, true
+  else
+    ok, hasIcon = pcall(copyArt)
+  end
   if not ok or not hasIcon then
     -- our icon in a frame like an action button's, lit on hover and when picked
     local icon = tab:CreateTexture(nil, "ARTWORK"); icon:SetPoint("TOPLEFT", 4, -4); icon:SetPoint("BOTTOMRIGHT", -4, 4)
@@ -2288,7 +2322,17 @@ local function ensure()
     end
     page:Show()
   end
-  tab:SetScript("OnClick", function() pick() end)
+  tab.pwPick = pick
+  if blizz and tab.SetCustomOnMouseUpHandler then
+    -- (as the Upgrades tab: the template's click comes through its mouse-up handler)
+    tab:SetCustomOnMouseUpHandler(function(_, mouseButton, upInside)
+      if mouseButton == "LeftButton" and upInside then pick() end
+      tab:SetChecked(page:IsShown())
+    end)
+  else
+    tab:SetScript("OnClick", function() pick() end)
+  end
+  if blizz then tab:HookScript("OnClick", function() tab:SetChecked(page:IsShown()) end) end
   page:HookScript("OnShow", function() tab:SetChecked(true) end)
   page:HookScript("OnHide", function()
     tab:SetChecked(false)
@@ -2307,7 +2351,20 @@ local function ensure()
     end
   end
   hookNatives()
-  if pf.HookScript then pf:HookScript("OnShow", function() hookNatives(); place() end) end
+  if pf.HookScript then
+    pf:HookScript("OnShow", function()
+      hookNatives(); place()
+      if PW._profReopen then
+        PW._profReopen = nil
+        -- after the game has picked its own tab for the window
+        C_Timer.After(0, function()
+          if pf:IsShown() and not page:IsShown() then PW._profKeep = true; pick() end
+        end)
+      else
+        narrow()   -- (the game's page at the game's width)
+      end
+    end)
+  end
   place()
   return built
 end
@@ -2326,7 +2383,7 @@ local function showPage()
   if not (pf and pf:IsShown() and page) then return false end
   local api = usingCore and tabsAPI()
   if api and api.Select then api.Select(TAB_KEY)
-  elseif PW._profSideTab and PW._profSideTab:GetScript("OnClick") then PW._profSideTab:GetScript("OnClick")(PW._profSideTab)
+  elseif PW._profSideTab and PW._profSideTab.pwPick then PW._profSideTab.pwPick()
   else page:Show() end
   return true
 end

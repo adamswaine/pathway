@@ -132,7 +132,7 @@ local function me(level)
   local faction = call(UnitFactionGroup, "player")
   local _, classFile = call(UnitClass, "player")
   local m = { level = level, race = byId[raceID or 0], class = classID and 2 ^ (classID - 1) or nil, classFile = classFile,
-    f = faction == "Horde" and "H" or "A", skyborne = raceID == 95 or raceID == 96 }
+    f = faction == "Horde" and "H" or "A", skyborne = raceID == 95 or raceID == 96, raceID = raceID, classID = classID }
   -- an "all of the old faction" mask counts for Skyborne too, in case a quest still carries the pre-Skyborne mask
   local old = faction == "Horde" and { 2, 16, 32, 128 } or { 1, 4, 8, 64 }
   m.oldFaction = old
@@ -311,12 +311,19 @@ W.standing = standing
 -- a quest whose gear reward players saw in Forever (ForeverDB): nil if you've done it, it isn't for your side or class,
 -- it's more than a level above you, or your reputation is outside what it needs. A faction you haven't met counts as
 -- below Neutral's top: a quest needing more than Neutral waits (unknown is not "none needed").
+local function inList(t, v)
+  for _, x in ipairs(t) do if x == v then return true end end
+  return false
+end
 local function fdbQuestSource(qid, m)
   local q = PW.FDB.QUEST_GEAR and PW.FDB.QUEST_GEAR[qid]
   if not q or questDone(qid) then return nil end
   if (q.r or 0) > m.level + 1 then return nil end
   if q.s and q.s ~= m.f then return nil end
   if q.c and m.classFile and q.c ~= m.classFile then return nil end
+  -- races and classes Wowhead Forever lists for the quest (user 2026-12-12: a Horde quest's staff shown to Alliance)
+  if q.ra and m.raceID and not inList(q.ra, m.raceID) then return nil end
+  if q.cl and m.classID and not inList(q.cl, m.classID) then return nil end
   if q.rep then
     local st = standing(q.rep.id)
     if q.rep.min and (st or 4) < q.rep.min then return nil end
@@ -342,9 +349,10 @@ local function fdbVendor(e, m)
   local g, V = e.fdb, PW.FDB and PW.FDB.VENDORS
   if not (g and V) then return nil, 0 end
   -- gear needing a reputation you haven't: not offered (user 2026-12-10, "hidden": Highlander's Cloth Girdle needs
-  -- Honored with The League of Arathor). A faction you haven't met counts as Neutral at best.
-  local rep = PW.FDB.GEAR_REP and PW.FDB.GEAR_REP[e.id]
-  if rep and rep[2] and (standing(rep[1]) or 4) < rep[2] then return nil, 0 end
+  -- Honored with The League of Arathor). A faction you haven't met counts as Neutral at best. Since 2026-12-13 also
+  -- what Wowhead Forever's tooltip says ForeverDB leaves out (Protector's Band, Silverwing Sentinels Honored), PvP rank
+  -- and the rest: PW.MeetsReqs, the bundled layer (the game's tooltip is checked again once the item loads)
+  if PW.MeetsReqs and not PW.MeetsReqs(nil, e.id) then return nil, 0 end
   local mine = m.f == "H" and "Horde" or "Alliance"
   local found, n = nil, 0
   for i = 3, #g - 1, 2 do

@@ -888,6 +888,21 @@ local function buildPane()
     end)
     pane.allBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   end
+  -- the Key on the collapsed panel too (user 2026-12-13), in the title bar; the expanded view has its own
+  pane.keyBtn = PW.W.keyButton(pane, function()
+    local G = GREEN
+    local out = {}
+    for _, l in ipairs(PW.W.actionKeyLines("an Auction House item", "vendor, quest giver, dungeon or mob", { "vendor", "quest", "drop" })) do out[#out + 1] = l end
+    out[#out + 1] = { G .. "+2.5%|r", "how much better your gear gets: you can have it now" }
+    out[#out + 1] = { WARN .. "+2.5%|r", "for later: above your level, or more gold than you have" }
+    out[#out + 1] = { RED .. "Lvl 40|r", "the level you can use it from" }
+    out[#out + 1] = { G .. "Green edge|r", "the best buy today" }
+    out[#out + 1] = { PW.W.iconText(PW.W.STAR), "saved for later: they're on the Saved tab" }
+    out[#out + 1] = "|cff999999Click an item to try it on, again to take it off. Click a slot's name for all its options. "
+      .. "The arrows: its best upgrade, from one (small) to three (big).|r"
+    return out
+  end)
+  pane.keyBtn:SetSize(40, 18)
   -- Debug (user 2026-12-11, for testing with a friend): a menu to switch the panel's view. View 1: the Best page;
   -- View 2: the strip of slot buttons, as before 0.39.57
   pane.debugBtn = PW.W.button(pane, 56, 18, "Debug")
@@ -1137,7 +1152,7 @@ function dockTop(host)
     local f = tbl(host[k])
     if f and f.GetFrameLevel then lvl = math.max(lvl, (f:GetFrameLevel() or 0) + 3) end
   end
-  for _, b in ipairs({ settingsBtn, pane.allBtn, pane.debugBtn, resetBtn, pane.listAll, pane.savedTab, pane.previewTab or false, unpack(buildBtns) }) do
+  for _, b in ipairs({ settingsBtn, pane.allBtn, pane.debugBtn, pane.keyBtn, resetBtn, pane.listAll, pane.savedTab, pane.previewTab or false, unpack(buildBtns) }) do
     if b then
       b:SetParent(host)
       -- (on the expanded view's layer, under other windows, or back on the panel's)
@@ -1150,6 +1165,9 @@ function dockTop(host)
   settingsBtn:ClearAllPoints(); settingsBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", host == pane and -8 or -30, -3)
   if pane.allBtn then pane.allBtn:ClearAllPoints(); pane.allBtn:SetPoint("RIGHT", settingsBtn, "LEFT", -2, 0) end
   pane.debugBtn:ClearAllPoints(); pane.debugBtn:SetPoint("RIGHT", pane.allBtn or settingsBtn, "LEFT", -6, 0)
+  -- the Key: left of Debug, on the collapsed panel only (the expanded view's Key is on its own bar)
+  pane.keyBtn:ClearAllPoints(); pane.keyBtn:SetPoint("RIGHT", pane.debugBtn, "LEFT", -4, 0)
+  pane.keyBtn:SetShown(host == pane)
 end
 PW.CT.TopHost = function() return topHost or pane end   -- (for tests)
 
@@ -1618,8 +1636,22 @@ end
 -- every shown frame near the window's right edge: (all = true) anything within 150 of it, for /pw frames; otherwise
 -- the column's tabs: left edge within 20 of the edge, tab-sized. Any frame type and parent: Forever's tabs aren't
 -- Buttons on CharacterFrame (0.28.1 found none that way).
+-- a name plate over someone in the world (they move with the camera: one near the window's edge was taken for a tab
+-- and ours followed it off the window; user 2026-12-11)
+local function inPlate(k)
+  local o = k
+  for _ = 1, 8 do
+    if not o then return false end
+    local n = o.GetName and o:GetName()
+    if type(n) == "string" and n:find("^NamePlate") then return true end
+    if rawget(o, "namePlateUnitToken") or rawget(o, "UnitFrame") then return true end
+    o = o.GetParent and o:GetParent() or nil
+  end
+  return false
+end
 local function nearEdge(k, right, top, all)
   if not (k.IsVisible and k:IsVisible()) or isOurs(k) then return false end
+  if not all and inPlate(k) then return false end
   local l, t = k:GetLeft(), k:GetTop()
   if not (l and t) then return false end
   local w, h = k:GetWidth() or 0, k:GetHeight() or 0
@@ -1646,7 +1678,22 @@ local function sideColumn(all)
   PW.edgeRuns, PW.edgeMs, PW.edgeFrames = (PW.edgeRuns or 0) + 1, (PW.edgeMs or 0) + ms, guard
   if ms > (PW.edgeWorstMs or 0) then PW.edgeWorstMs = ms end
   table.sort(found, function(a, b) return a:GetTop() > b:GetTop() end)
-  return found
+  if all then return found end
+  -- the column only: the first tab near the window's top, then each one that starts just under the one before (a
+  -- tab and the frame inside it overlap); anything further down isn't one of the window's tabs
+  local col, bottom = {}, nil
+  for _, k in ipairs(found) do
+    local t, b = k:GetTop(), k:GetBottom()
+    if not bottom then
+      if t >= top - 160 then col[1] = k; bottom = b end
+    elseif t >= bottom - 30 then
+      col[#col + 1] = k
+      if b < bottom then bottom = b end
+    else
+      break
+    end
+  end
+  return col
 end
 -- while the expanded view is behind another window (UpgradeTable's LOW layer), the window's side column (Forever's
 -- Reputation, Skills, PvP... tabs, and ours) would draw over it (user 2026-12-11): they go to the same layer under it,
@@ -1682,13 +1729,22 @@ local function placeSide()
   -- found once, then kept while it's still shown at the edge (looking through every frame costs a few ms)
   local c = PW.sideCached
   local okC = c and c.IsVisible and c:IsVisible() and c:GetLeft() and CharacterFrame:GetRight()
-    and math.abs(c:GetLeft() - CharacterFrame:GetRight()) <= 20
+    and math.abs(c:GetLeft() - CharacterFrame:GetRight()) <= 20 and c:GetTop() == PW.sideCachedTop
   local col = okC and { c } or sideColumn()
   -- the lowest one (a tab and the frame inside it can both match: the lowest bottom wins)
   local last
   for _, k in ipairs(col) do if not last or k:GetBottom() < last:GetBottom() then last = k end end
   sideTab:ClearAllPoints()
   PW.sideCached = last
+  PW.sideCachedTop = last and last:GetTop() or nil   -- (moved since: looked for again)
+  -- what it sits under, for Claude on the PC if it's ever seen off the window again (saved at the next /reload)
+  if last and PathwayDB then
+    local n = last.GetName and last:GetName()
+    local p = last.GetParent and last:GetParent()
+    PathwayDB.sideAnchor = { at = time(), name = n, parent = p and p.GetName and p:GetName() or nil,
+      left = last:GetLeft(), top = last:GetTop(), w = last:GetWidth(), h = last:GetHeight(), count = #col,
+      frameRight = CharacterFrame:GetRight(), frameTop = CharacterFrame:GetTop() }
+  end
   if last then
     sideTab:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, -2)
     local w, h = last:GetWidth(), last:GetHeight()
@@ -2053,7 +2109,7 @@ local function paintBest(res, set, withUps)
     f.pct:SetText(PW.W.pctText(u, info.ok))
     setFit(f.price, u.now and info.price or (RED .. "Lvl " .. info.needLvl .. "|r"))
     local on = u.src and PW.Pins.Has(u.key) or (not u.src and PW.Shop.Has(u.key))
-    f.act.icon:SetTexture(on and PW.W.TICK or (u.src and PW.W.DIAMOND or PW.W.LIST_ICON))
+    PW.W.tintIcon(f.act.icon, on and PW.W.TICK or (u.src and PW.W.DIAMOND or PW.W.LIST_ICON), u.src and u.src.kind)
     f.bg:SetColorTexture(tried and 0.2 or 1, 1, tried and 0.2 or 1, tried and 0.15 or 0.04)
     f.isBest = e == top
     f.edge:SetShown(f.isBest)

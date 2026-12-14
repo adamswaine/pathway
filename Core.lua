@@ -128,6 +128,14 @@ SlashCmdList.PATHWAY = function(msg)
   msg = (msg or ""):lower():match("^%s*(.-)%s*$")
   if msg == "scan" then
     PW:StartScan()
+  elseif msg == "tips why" then
+    -- why the last item tooltip did or didn't get Pathway's lines
+    PW:Print(("item tooltips: %s, hook %s, called %d times; last: %s"):format(PathwayDB.itemTips == false and "off" or "on",
+      tostring(PW.tipHook or "not set"), PW.tipCalls or 0, tostring(PW.lastTipWhy or "nothing hovered yet")))
+  elseif msg == "tips" then
+    -- Pathway's lines on every item's tooltip (user 2026-12-13), on by default
+    PathwayDB.itemTips = PathwayDB.itemTips == false
+    PW:Print("Pathway on item tooltips: " .. (PathwayDB.itemTips and "on" or "off") .. ". /pw tips again to switch.")
   elseif msg == "talents" then
     local _, class = PW.call(UnitClass, "player")
     for _, t in ipairs(PW.Talents()) do PW:Print(("talents: %s %d points%s"):format(t.name, t.points, t.spec and " (specialisation)" or "")) end
@@ -307,3 +315,22 @@ SlashCmdList.PATHWAY = function(msg)
   end
 end
 
+
+-- "Interface action failed because of an AddOn": the game names the addon and the function it blocked in these two
+-- events. Every one is kept (any addon, the last 30) for Claude on the PC, saved at the next /reload; one blamed on
+-- Pathway is said once in chat (user 2026-12-11: how to tell if it's ours)
+local function blocked(kind, addon, fn)
+  PathwayDB = PathwayDB or {}
+  local list = PathwayDB.blocked or {}
+  PathwayDB.blocked = list
+  local inCombat = InCombatLockdown and InCombatLockdown() or false
+  list[#list + 1] = { at = time(), kind = kind, addon = tostring(addon), fn = tostring(fn), combat = inCombat,
+    stack = debugstack and debugstack(3, 12, 0) or nil }
+  while #list > 30 do table.remove(list, 1) end
+  if addon == "Pathway" and not PW.blockedSaid then
+    PW.blockedSaid = true
+    PW:Print("the game blocked an action of Pathway's (" .. tostring(fn) .. "); kept in Pathway's saved data after a /reload.")
+  end
+end
+PW:On("ADDON_ACTION_BLOCKED", function(addon, fn) blocked("blocked", addon, fn) end)
+PW:On("ADDON_ACTION_FORBIDDEN", function(addon, fn) blocked("forbidden", addon, fn) end)
