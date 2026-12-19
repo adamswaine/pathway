@@ -248,20 +248,118 @@ function W.Index(step, level)
   return out
 end
 
--- names of the quests still to do before this one (a few)
-local function before(Q, q)
-  local out = {}
+---------------------------------------------------------------------------
+-- a quest's chain: every quest still to do before it, in the order to do them (user 2026-12-18: "Restoring the
+-- Necklace" was tracked with no sign that five quests come first; only one step back was known, itself named
+-- "Restoring the Necklace"). ForeverDB's chains (PW.FDB.QCHAIN) first; QuestieDB's (Classic) only for a quest
+-- ForeverDB has no chain for. One shared walk for every place that shows it: item tooltips, the panel, the tracker.
+---------------------------------------------------------------------------
+W.CHAIN_MAX = 120   -- (a guard against loops: the longest chain in the data, the Skyborne starting quests to "Exploring the Alliance", is about 60)
+-- one step: { id, name, level, req, side, giver, map, x, y, zone, classic, fromItem, fromItemName, inst, obj, ender,
+-- active (only needs to be in your log), inLog, ready (nothing left before it) }
+local function fdbStep(id, e)
+  return { id = id, name = e.n or ("Quest " .. id), level = e.l, req = e.r or 0, side = e.s, giver = e.g, map = e.m, x = e.x,
+    y = e.y, zone = e.z or (e.m and mapName(e.m)), classic = e.cp, fromItem = e.fi, fromItemName = e.fin, inst = e.inst,
+    obj = e.o, ender = e.en, inLog = inLog(id) }
+end
+local function questieLinks(Q, q)
   local single = get(Q, q, "preQuestSingle")
-  if type(single) == "table" and #single > 0 then
-    local any = false
-    for _, p in ipairs(single) do if questDone(p) then any = true break end end
-    if not any then out[#out + 1] = get(Q, single[1], "name") end
+  return { all = get(Q, q, "preQuestGroup"), any = type(single) == "table" and #single > 0 and single or nil }
+end
+local function questieStep(Q, id)
+  local name = get(Q, id, "name")
+  if not name then return nil end
+  return { id = id, name = name, level = get(Q, id, "questLevel"), req = get(Q, id, "requiredLevel") or 0, classic = true,
+    inLog = inLog(id) }
+end
+-- qid: the quest; Q: QuestieDB's quest table when it's loaded (nil: ForeverDB's only); side "A"/"H" (nil: yours);
+-- opts.all: the done quests too (st.done) and the quest itself last (st.root), for the tracker's whole chain
+-- (user 2026-12-18: a chain shown whole, "4/6 done", like a quest-chain addon they liked)
+function W.QuestChain(qid, Q, side, opts)
+  local all = opts and opts.all
+  local C = PW.FDB and PW.FDB.QCHAIN or {}
+  local useFdb = C[qid] ~= nil or not Q
+  if not side then local f = call(UnitFactionGroup, "player"); side = f == "Horde" and "H" or (f == "Alliance" and "A") or nil end
+  local out, seen = {}, {}
+  local function links(q)
+    if useFdb then local e = C[q]; return e and { all = e.all, any = e.any, act = e.act } or {} end
+    return questieLinks(Q, q)
   end
-  for _, p in ipairs(get(Q, q, "preQuestGroup") or {}) do
-    if #out >= 3 then break end
-    if not questDone(p) then out[#out + 1] = get(Q, p, "name") end
+  local function step(q)
+    if useFdb then local e = C[q]; return e and fdbStep(q, e) end
+    return questieStep(Q, q)
   end
+  local function forMe(q)
+    local e = useFdb and C[q]
+    return not (e and e.s and side and e.s ~= side)
+  end
+  local visit
+  visit = function(q, isRoot, activeOnly)
+    if seen[q] or #out >= W.CHAIN_MAX then return end
+    seen[q] = true
+    local isDone = questDone(q)
+    if isDone and not all then return end
+    if activeOnly and (inLog(q) or isDone) then return end
+    local l = links(q)
+    for _, p in ipairs(l.all or {}) do visit(p) end
+    for _, p in ipairs(l.act or {}) do visit(p, false, true) end
+    if l.any and #l.any > 0 then
+      local done = false
+      for _, p in ipairs(l.any) do if questDone(p) then done = p break end end
+      if done and all then visit(done)
+      elseif not done then
+        -- the one in your log, else the first for your side
+        local pick
+        for _, p in ipairs(l.any) do if not pick and inLog(p) then pick = p end end
+        for _, p in ipairs(l.any) do if not pick and forMe(p) then pick = p end end
+        if pick then visit(pick) end
+      end
+    end
+    if not isRoot or all then
+      local st = step(q)
+      if st then st.active = activeOnly or nil; st.done = isDone or nil; st.root = isRoot or nil; out[#out + 1] = st end
+    end
+  end
+  visit(qid, true)
+  -- ready: nothing left before it (the first step, and any step whose own quests before it are done)
+  local left = {}
+  for _, st in ipairs(out) do if not st.done then left[st.id] = true end end
+  for _, st in ipairs(out) do
+    local l = links(st.id)
+    local ready = true
+    for _, key in ipairs({ "all", "act" }) do for _, p in ipairs(l[key] or {}) do if left[p] then ready = false end end end
+    if l.any then
+      local anyLeft = true
+      for _, p in ipairs(l.any) do if not left[p] then anyLeft = false end end
+      if anyLeft and #l.any > 0 then ready = false end
+    end
+    st.ready = ready
+  end
+  -- the same name as the quest or another step ("Restoring the Necklace" twice): numbered so they read apart
+  local count = {}
+  local rootName = useFdb and C[qid] and C[qid].n or (Q and get(Q, qid, "name"))
+  for _, st in ipairs(out) do count[st.name] = (count[st.name] or 0) + 1 end
+  if rootName and not all then count[rootName] = (count[rootName] or 0) + 1 end
+  local nth = {}
+  for _, st in ipairs(out) do
+    if count[st.name] > 1 then
+      nth[st.name] = (nth[st.name] or 0) + 1
+      st.label = st.name .. " (part " .. nth[st.name] .. ")"
+    else
+      st.label = st.name
+    end
+  end
+  return out, rootName and count[rootName] > 1 and (rootName .. " (part " .. count[rootName] .. ")") or rootName
+end
+-- the names to show as "Do first" (a few) and how many steps in all
+local function beforeNames(chain)
+  local out = {}
+  for i = 1, math.min(3, #chain) do out[i] = chain[i].label end
   return out
+end
+W.BeforeNames = beforeNames
+local function before(Q, q)
+  return beforeNames((W.QuestChain(q, Q)))
 end
 
 local function questSource(N, Q, q, m)
@@ -329,17 +427,25 @@ local function fdbQuestSource(qid, m)
     if q.rep.min and (st or 4) < q.rep.min then return nil end
     if q.rep.max and st and st > q.rep.max then return nil end
   end
-  local first = {}
-  for _, p in ipairs(q.all or {}) do
-    if #first >= 3 then break end
-    if not questDone(p[1]) then first[#first + 1] = p[2] end
+  -- the whole chain before it (ForeverDB's QCHAIN; the quest's own all/any lists only where it has none)
+  local first, steps
+  if PW.FDB.QCHAIN and PW.FDB.QCHAIN[qid] then
+    local chain = W.QuestChain(qid, nil, m.f)
+    first, steps = beforeNames(chain), #chain
+  else
+    first = {}
+    for _, p in ipairs(q.all or {}) do
+      if #first >= 3 then break end
+      if not questDone(p[1]) then first[#first + 1] = p[2] end
+    end
+    if q.any and #q.any > 0 then
+      local any = false
+      for _, p in ipairs(q.any) do if questDone(p[1]) then any = true break end end
+      if not any and #first < 3 then first[#first + 1] = q.any[1][2] end
+    end
+    steps = #first
   end
-  if q.any and #q.any > 0 then
-    local any = false
-    for _, p in ipairs(q.any) do if questDone(p[1]) then any = true break end end
-    if not any and #first < 3 then first[#first + 1] = q.any[1][2] end
-  end
-  return { kind = "quest", quest = qid, name = q.n, level = q.l, req = q.r or 0, inLog = inLog(qid), before = first,
+  return { kind = "quest", quest = qid, name = q.n, level = q.l, req = q.r or 0, inLog = inLog(qid), before = first, steps = steps,
     giver = q.g, map = q.m, x = q.x, y = q.y, zone = q.z or mapName(q.m), classicPlace = q.cp, fromItem = q.fi,
     rep = q.rep, fdb = true }
 end
@@ -398,7 +504,7 @@ local function dropSource(N, npcs)
       for areaId in pairs(type(spawns) == "table" and spawns or {}) do
         local dg = dungeonOf(areaId)
         if dg then
-          src.dungeon, src.map, src.x, src.y = dg.name, dg.map, dg.x, dg.y
+          src.dungeon, src.map, src.x, src.y = W.DungeonName(dg.name, src.name), dg.map, dg.x, dg.y
           src.zone = mapName(dg.map)
           return src
         end
@@ -433,11 +539,49 @@ local function entrance(name)
     if #n >= 6 and #k >= 6 and (n:find(k, 1, true) or k:find(n, 1, true)) then return at end
   end
 end
+-- Which wing a boss is in, for the dungeons ForeverDB lists as one but that are separate instances behind one entrance
+-- (user 2026-12-18: Illusionary Rod read "Scarlet Monastery", and there are four). ForeverDB has no wings (asked in
+-- spec/ForeverDB-requests.md): this is where each boss stands in Classic, allowed as Classic location data
+-- (CLAUDE.md, user 2026-12-06) and marked in the tooltip. A boss not listed keeps the plain dungeon name.
+W.WINGS = {
+  ["Scarlet Monastery"] = {
+    ["Interrogator Vishas"] = "Graveyard", ["Bloodmage Thalnos"] = "Graveyard", ["Azshir the Sleepless"] = "Graveyard",
+    ["Fallen Champion"] = "Graveyard", ["Ironspine"] = "Graveyard",
+    ["Houndmaster Loksey"] = "Library", ["Arcanist Doan"] = "Library",
+    ["Herod"] = "Armory",
+    ["High Inquisitor Fairbanks"] = "Cathedral", ["Scarlet Commander Mograine"] = "Cathedral",
+    ["High Inquisitor Whitemane"] = "Cathedral",
+  },
+  ["Dire Maul"] = {
+    ["Zevrim Thornhoof"] = "East", ["Hydrospawn"] = "East", ["Lethtendris"] = "East", ["Pusillin"] = "East",
+    ["Alzzin the Wildshaper"] = "East", ["Isalien"] = "East", ["Old Ironbark"] = "East",
+    ["Tendris Warpwood"] = "West", ["Illyanna Ravenoak"] = "West", ["Magister Kalendris"] = "West",
+    ["Immol'thar"] = "West", ["Prince Tortheldrin"] = "West", ["Tsu'zee"] = "West", ["Lord Hel'nurath"] = "West",
+    ["Guard Mol'dar"] = "North", ["Stomper Kreeg"] = "North", ["Guard Fengus"] = "North", ["Guard Slip'kik"] = "North",
+    ["Captain Kromcrush"] = "North", ["Cho'Rush the Observer"] = "North", ["King Gordok"] = "North",
+  },
+  ["Blackrock Spire"] = {
+    ["Highlord Omokk"] = "Lower", ["Shadow Hunter Vosh'gajin"] = "Lower", ["War Master Voone"] = "Lower",
+    ["Mother Smolderweb"] = "Lower", ["Urok Doomhowl"] = "Lower", ["Quartermaster Zigris"] = "Lower",
+    ["Halycon"] = "Lower", ["Gizrul the Slavener"] = "Lower", ["Overlord Wyrmthalak"] = "Lower",
+    ["Bannok Grimaxe"] = "Lower", ["Spirestone Butcher"] = "Lower", ["Ghok Bashguud"] = "Lower",
+    ["Pyroguard Emberseer"] = "Upper", ["Warchief Rend Blackhand"] = "Upper", ["Gyth"] = "Upper", ["The Beast"] = "Upper",
+    ["General Drakkisath"] = "Upper", ["Lord Valthalak"] = "Upper", ["Mor Grayhoof"] = "Upper",
+    ["Jed Runewatcher"] = "Upper", ["Goraluk Anvilcrack"] = "Upper", ["Solakar Flamewreath"] = "Upper",
+  },
+}
+-- "Scarlet Monastery: Library" (and true: the wing is Classic data), or the dungeon's own name
+function W.DungeonName(dungeon, boss)
+  local wing = dungeon and boss and W.WINGS[dungeon] and W.WINGS[dungeon][boss]
+  if wing then return dungeon .. ": " .. wing, true end
+  return dungeon
+end
 local function fdbDropSource(e)
   local d = e.fdbDrop
   local dg = d and PW.FDB.DUNGEONS and PW.FDB.DUNGEONS[d[3]]
   if not dg then return nil end
-  local src = { kind = "drop", name = d[4], rank = "boss", dungeon = dg[1], raid = dg[2] == "raid" or nil,
+  local dname, wing = W.DungeonName(dg[1], d[4])
+  local src = { kind = "drop", name = d[4], rank = "boss", dungeon = dname, wingClassic = wing or nil, raid = dg[2] == "raid" or nil,
     dungeonLevels = dg[3] and { dg[3], dg[4] } or nil, chance = d[5], kills = d[6], fdb = true }
   -- the entrance: ForeverDB's, from the Forever client (2026-12-10); else QuestieDB's (Classic) if it's installed
   if dg[5] and dg[6] then
@@ -566,14 +710,12 @@ function W.Describe(src, marked)
     if src.zone or not src.fdb then
       lines[#lines + 1] = (src.dungeon and "Entrance: " or "") .. (src.zone or "location unknown") .. coords(src)
     end
-    lines[#lines + 1] = src.chance and ("Drop chance " .. src.chance .. "%" .. (src.kills and (", from " .. src.kills .. " kills seen in WoW Forever") or "") .. ".")
-      or "Drop chance isn't known."
-    if src.fdb then lines[#lines + 1] = "|cff9d9d9dDrop data from ForeverDB.net (https://foreverdb.net)|r" end
+    lines[#lines + 1] = src.chance and (src.chance .. "% drop chance" .. (src.kills and (" (" .. src.kills .. " kills seen)") or ""))
+      or "Drop chance not known"
   elseif src.kind == "vendor" then
     title = "Sold by " .. (src.name or "a vendor")
     lines[#lines + 1] = (src.title and (src.title .. ", ") or "") .. (src.zone or "location unknown") .. (src.map and coords(src) or "")
-    lines[#lines + 1] = src.price and ("Costs " .. PW.W.money(src.price) .. ", before any reputation discount.") or "The price shows at the vendor."
-    if src.fdb then lines[#lines + 1] = "|cff9d9d9dVendor data from ForeverDB.net (https://foreverdb.net)|r" end
+    lines[#lines + 1] = src.price and ("Costs " .. PW.W.money(src.price)) or "Price not known"
   else
     title = "Quest reward: " .. (src.name or "a quest")
     if src.level then
@@ -582,33 +724,31 @@ function W.Describe(src, marked)
       local hard = src.level > me + (PW.QUEST_ABOVE or 3)   -- well above you: red too, and why it's for later (2026-12-09)
       lines[#lines + 1] = (hard and "|cffff4040" or "") .. "Quest level " .. src.level .. (hard and "|r" or "")
         .. ((src.req or 0) > 0 and ("  (" .. (low and "|cffff4040" or "") .. "from level " .. src.req .. (low and "|r" or "") .. ")") or "")
-      if hard and not low then lines[#lines + 1] = "|cffff4040Hard at your level: for later.|r" end
+      if hard and not low then lines[#lines + 1] = "|cffff4040For later: hard at your level|r" end
     end
-    if src.inLog then lines[#lines + 1] = "|cff20ff20It's in your quest log.|r" end
+    if src.inLog then lines[#lines + 1] = "|cff20ff20In your quest log|r" end
     if src.giver then
       lines[#lines + 1] = "Given by " .. src.giver .. ", " .. (src.zone or "location unknown") .. (src.map and coords(src) or "")
     elseif src.fromItem then
+      local d = W.ItemDrop(src.fromItem)
       lines[#lines + 1] = "Starts from an item: " .. (call(C_Item and C_Item.GetItemNameByID or GetItemInfo, src.fromItem) or "an item")
+        .. (d and (", from " .. d.text .. (d.classic and (" " .. PW.CLASSIC_ICON) or "")) or "")
     end
-    if src.before and #src.before > 0 then lines[#lines + 1] = "|cffffd100Do these first:|r " .. table.concat(src.before, ", ") end
+    if src.before and #src.before > 0 then
+      local more = (src.steps or #src.before) - #src.before
+      lines[#lines + 1] = ("|cffffd100Do first:|r %s%s"):format(table.concat(src.before, ", "), more > 0 and (" +" .. more .. " more") or "")
+    end
     if src.rep and src.rep.min and src.rep.min > 4 then
       local names = { "Hated", "Hostile", "Unfriendly", "Neutral", "Friendly", "Honored", "Revered", "Exalted" }
-      lines[#lines + 1] = "Needs " .. (names[src.rep.min] or "?") .. " with " .. (src.rep.name or "a faction") .. "."
+      lines[#lines + 1] = "Needs " .. (names[src.rep.min] or "?") .. " with " .. (src.rep.name or "a faction")
     end
-    if src.fdb then lines[#lines + 1] = "|cff9d9d9dQuest data from ForeverDB.net (https://foreverdb.net)|r" end
   end
   if src.classic then lines[#lines + 1] = PW.CLASSIC_NOTE
-  elseif src.classicPlace then
-    lines[#lines + 1] = "|cff9d9d9d" .. PW.CLASSIC_ICON .. ((src.kind == "quest" and " Where the quest giver stands")
-      or (src.kind == "drop" and not src.dungeon and " Where it spawns") or " The entrance")
-      .. " is from Classic data: should match Forever, not yet confirmed.|r"
+  elseif src.classicPlace or src.wingClassic then
+    lines[#lines + 1] = "|cff9d9d9d" .. PW.CLASSIC_ICON .. ((src.classicPlace and " Location" or " Wing") .. " from Classic data|r")
   end
   if (src.others or 0) > 0 then lines[#lines + 1] = "|cff9d9d9d(also " .. src.others .. " other place" .. (src.others == 1 and "" or "s") .. ")|r" end
-  if src.map then
-    lines[#lines + 1] = marked and "Click to take the pin off your map." or
-      ("Click to mark " .. ((src.kind == "drop" and src.dungeon and "the entrance") or (src.kind ~= "quest" and "them") or (src.giver and "the quest giver" or "it"))
-        .. " on your map, with the arrow on screen.")
-  end
+  if src.map then lines[#lines + 1] = "|cff9d9d9d" .. (marked and "Click: remove waypoint" or "Click: add waypoint") .. "|r" end
   return title, lines
 end
 
@@ -720,6 +860,85 @@ local function rankTrainer(prof, cap)
   if best then best.kind, best.taught = "trainer", true end
   return best or false
 end
+
+-- where an item drops (user 2026-12-18: a chain step that starts from an item, or asks for one, said nothing about
+-- where to get it). ForeverDB first: its dungeon loot seen in Forever (F.QITEM, with the chance). Else QuestieDB's, when
+-- it's installed (read in game only, Classic data, so marked): the creatures that drop it (npcDrops) or the objects it
+-- comes from (objectDrops), in a dungeon its entrance, out in the world the zone you're in if one spawns there, else
+-- the zone most of them spawn in. Returns { text = "The Lost Dwarves, Uldaman (17%)", map, x, y, to = what the arrow
+-- points to, classic } or nil.
+local itemDrops = {}
+local function fdbItemDrop(item)
+  local q = PW.FDB and PW.FDB.QITEM and PW.FDB.QITEM[item]
+  local dg = q and PW.FDB.DUNGEONS and PW.FDB.DUNGEONS[q[1]]
+  if not dg then return nil end
+  local dname, wing = W.DungeonName(dg[1], q[2])
+  local r = { text = (q[2] and (q[2] .. ", ") or "") .. dname .. (q[3] and (" (" .. math.floor(q[3] + 0.5) .. "%)") or ""),
+    to = dname .. " entrance", place = dname, fdb = true, classic = wing or nil }
+  if dg[5] then r.map, r.x, r.y = dg[5], dg[6], dg[7]
+  else local at = entrance(dg[1]); if at and at.map then r.map, r.x, r.y, r.classic = at.map, at.x, at.y, true end end
+  return r
+end
+local function questieItemDrop(item)
+  local I, N = dbs()
+  if not (I and N) then return nil end
+  local O = rawget(_G, "ObjectDB")
+  local here = call(C_Map and C_Map.GetBestMapForUnit, "player")
+  -- every dropper, by where it spawns: { name, map, x, y, dungeon }
+  local found = {}
+  local function add(db, id)
+    local name = get(db, id, "name")
+    local spawns = get(db, id, "spawns")
+    if not name or type(spawns) ~= "table" then return end
+    for areaId, list in pairs(spawns) do
+      local dg = dungeonOf(areaId)
+      if dg then
+        found[#found + 1] = { name = name, map = dg.map, x = dg.x, y = dg.y, dungeon = dg.name }
+      else
+        local map = uiMapOf(areaId)
+        local s = type(list) == "table" and list[1]
+        if map and s and tonumber(s[1]) and tonumber(s[1]) >= 0 then
+          found[#found + 1] = { name = name, map = map, x = tonumber(s[1]), y = tonumber(s[2]) }
+        end
+      end
+    end
+  end
+  for _, npc in ipairs(get(I, item, "npcDrops") or {}) do add(N, npc) end
+  if type(O) == "table" and type(O.Get) == "function" then
+    for _, obj in ipairs(get(I, item, "objectDrops") or {}) do add(O, obj) end
+  end
+  if #found == 0 then return nil end
+  -- the place: a dungeon first (one entrance), else the zone you're in, else the zone with the most of them
+  local count, best = {}, nil
+  for _, f in ipairs(found) do
+    local k = f.dungeon or f.map
+    count[k] = (count[k] or 0) + 1
+  end
+  for _, f in ipairs(found) do
+    local k = f.dungeon or f.map
+    local score = (f.dungeon and 1000 or 0) + (f.map == here and 500 or 0) + count[k]
+    if not best or score > best.score then best = f; best.score = score end
+  end
+  local k = best.dungeon or best.map
+  local names, seen = {}, {}
+  for _, f in ipairs(found) do
+    if (f.dungeon or f.map) == k and not seen[f.name] then seen[f.name] = true; names[#names + 1] = f.name end
+  end
+  local where = best.dungeon or mapName(best.map) or "?"
+  return { text = names[1] .. (#names > 1 and (" and " .. (#names - 1) .. " more") or "") .. ", " .. where, map = best.map,
+    x = best.x, y = best.y, to = best.dungeon and (best.dungeon .. " entrance") or (names[1] .. ", " .. where), place = where, classic = true,
+    names = names }
+end
+function W.ItemDrop(item)
+  if not item or item == 0 then return nil end
+  if itemDrops[item] == nil then
+    local d = fdbItemDrop(item) or questieItemDrop(item)
+    if d or dbs() then itemDrops[item] = d or false else return nil end   -- (QuestieDB not loaded yet: asked again later)
+  end
+  return itemDrops[item] or nil
+end
+W.ClearItemDrops = function() itemDrops = {} end
+PW:On("ZONE_CHANGED_NEW_AREA", W.ClearItemDrops)   -- (the zone you're in picks among droppers)
 
 -- a quest's giver and where, from QuestieDB when it's installed (read in game only): for quests ForeverDB knows but
 -- hasn't seen the giver of in Forever (route audit 2026-12-06: the Imperial Plate quests in Tanaris)

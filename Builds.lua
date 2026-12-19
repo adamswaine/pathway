@@ -149,8 +149,89 @@ local function talentInfo(tab, i)
   if type(r[1]) == "table" then return r[1].name, tonumber(r[1].rank or r[1].currentRank) or 0 end
   return r[1], tonumber(r[5]) or 0
 end
+-- Forever (2026-12-18, /pw talents): none of the classic talent functions exist; talents are one C_Traits tree with the
+-- class's three trees side by side (a mage's Arcane talents at x 1,020-2,820, Frost at 9,680-10,280). Each node is put
+-- in a column by its x: the two widest gaps between the nodes' x places split the three trees, named in the classic
+-- order left to right (checked on a 31/0/2 mage: 31 Arcane + 2 Frost = the 33 the game counts as spent; other
+-- classes' order is the classic one, not yet seen in game). Cached until the talents change.
+PW.TREE_NAMES = {
+  MAGE = { "Arcane", "Fire", "Frost" }, PRIEST = { "Discipline", "Holy", "Shadow" },
+  PALADIN = { "Holy", "Protection", "Retribution" }, WARRIOR = { "Arms", "Fury", "Protection" },
+  ROGUE = { "Assassination", "Combat", "Subtlety" }, HUNTER = { "Beast Mastery", "Marksmanship", "Survival" },
+  SHAMAN = { "Elemental", "Enhancement", "Restoration" }, WARLOCK = { "Affliction", "Demonology", "Destruction" },
+  DRUID = { "Balance", "Feral Combat", "Restoration" },
+}
+local traitCache
+local function traitTalents()
+  if traitCache then return traitCache end
+  local CT, TR = rawget(_G, "C_ClassTalents"), rawget(_G, "C_Traits")
+  if not (CT and TR and CT.GetActiveConfigID and TR.GetConfigInfo and TR.GetTreeNodes and TR.GetNodeInfo) then return nil end
+  local cfg = call(CT.GetActiveConfigID)
+  local info = cfg and call(TR.GetConfigInfo, cfg)
+  if type(info) ~= "table" or type(info.treeIDs) ~= "table" then return nil end
+  local nodes = {}
+  for _, tree in ipairs(info.treeIDs) do
+    for _, node in ipairs(call(TR.GetTreeNodes, tree) or {}) do
+      local ni = call(TR.GetNodeInfo, cfg, node)
+      if type(ni) == "table" and ni.posX then nodes[#nodes + 1] = { x = ni.posX, rank = tonumber(ni.activeRank) or 0, ni = ni } end
+    end
+  end
+  if #nodes == 0 then return nil end
+  -- the two widest gaps between distinct x places split the columns
+  local xs, seen = {}, {}
+  for _, nd in ipairs(nodes) do if not seen[nd.x] then seen[nd.x] = true; xs[#xs + 1] = nd.x end end
+  table.sort(xs)
+  local gaps = {}
+  for i = 2, #xs do gaps[#gaps + 1] = { at = (xs[i - 1] + xs[i]) / 2, size = xs[i] - xs[i - 1] } end
+  table.sort(gaps, function(a, b) return a.size > b.size end)
+  local cuts = {}
+  for i = 1, math.min(2, #gaps) do cuts[#cuts + 1] = gaps[i].at end
+  table.sort(cuts)
+  local _, class = call(UnitClass, "player")
+  local names = PW.TREE_NAMES[class or ""] or {}
+  local trees = {}
+  for i = 1, #cuts + 1 do trees[i] = { name = names[i] or ("Tree " .. i), points = 0, index = i, traits = true } end
+  local learned = {}
+  for _, nd in ipairs(nodes) do
+    local col = 1
+    for _, c in ipairs(cuts) do if nd.x > c then col = col + 1 end end
+    trees[col].points = trees[col].points + nd.rank
+    if nd.rank > 0 then learned[#learned + 1] = nd.ni end
+  end
+  traitCache = { trees = trees, learned = learned, cfg = cfg }
+  return traitCache
+end
+-- (talents change: read again next time)
+for _, ev in ipairs({ "TRAIT_CONFIG_UPDATED", "TRAIT_NODE_CHANGED", "PLAYER_TALENT_UPDATE", "ACTIVE_TALENT_GROUP_CHANGED",
+    "CHARACTER_POINTS_CHANGED", "PLAYER_SPECIALIZATION_CHANGED" }) do
+  PW:On(ev, function() traitCache = nil end)
+end
+PW._ClearTalentCache = function() traitCache = nil end   -- (tests)
+-- the name of a learned node's spell (HasTalent)
+local function nodeSpellName(ni)
+  local TR = rawget(_G, "C_Traits")
+  local entry = ni.activeEntry and ni.activeEntry.entryID or (ni.entryIDs and ni.entryIDs[1])
+  local ei = entry and TR and call(TR.GetEntryInfo, traitCache and traitCache.cfg, entry)
+  local di = type(ei) == "table" and ei.definitionID and call(TR.GetDefinitionInfo, ei.definitionID)
+  local sid = type(di) == "table" and (di.spellID or di.overriddenSpellID)
+  if not sid then return nil end
+  return (C_Spell and C_Spell.GetSpellName and call(C_Spell.GetSpellName, sid)) or (GetSpellInfo and (call(GetSpellInfo, sid)))
+end
 function PW.Talents()
   local trees = {}
+  -- the banner's test (Debug menu, /pw focustest): pretend points, for this session only
+  if PW.fakeTalents then
+    for i, t in ipairs(PW.fakeTalents) do trees[i] = { name = t.name, points = t.points, index = t.index, traits = true } end
+    return trees
+  end
+  -- Forever: the C_Traits tree (the classic functions don't exist there)
+  if not rawget(_G, "GetNumTalentTabs") then
+    local t = traitTalents()
+    if t then
+      for i, tr in ipairs(t.trees) do trees[i] = { name = tr.name, points = tr.points, index = tr.index, traits = true } end
+      return trees
+    end
+  end
   local n = tonumber(call(GetNumTalentTabs)) or 0
   for i = 1, n do
     local a, b, c, d, e = call(GetTalentTabInfo, i)
@@ -193,10 +274,91 @@ function PW.TalentReport()
   out[#out + 1] = "GetSpecialization: " .. show(pcall(GetSpecialization or error))
   out[#out + 1] = "C_SpecializationInfo: " .. type(C_SpecializationInfo) .. ", C_ClassTalents: " .. type(C_ClassTalents)
     .. ", C_Traits: " .. type(C_Traits) .. ", C_Talent: " .. type(C_Talent)
-  for _, t in ipairs(PW.Talents()) do out[#out + 1] = ("read: %s %d points%s"):format(t.name, t.points, t.counted and " (counted)" or "") end
+  traitCache = nil
+  for _, t in ipairs(PW.Talents()) do out[#out + 1] = ("read: %s %d points%s"):format(t.name, t.points, t.counted and " (counted)" or (t.traits and " (C_Traits)" or "")) end
+  -- dual spec (plan 2026-12-18, step 0): which talent spec is active, how many there are, the other one's points
+  for _, fn in ipairs({ "GetActiveTalentGroup", "GetNumTalentGroups", "GetActiveSpecGroup", "GetNumSpecGroups" }) do
+    out[#out + 1] = fn .. ": " .. show(pcall(rawget(_G, fn) or error))
+  end
+  for g = 1, 2 do
+    for i = 1, 3 do
+      out[#out + 1] = ("GetTalentTabInfo(%d, false, false, %d): "):format(i, g) .. show(pcall(GetTalentTabInfo or error, i, false, false, g))
+    end
+  end
+  -- the game's AddOns settings (step 4): sub-pages as Questie has them
+  local S = rawget(_G, "Settings")
+  out[#out + 1] = "Settings: " .. type(S) .. ", RegisterCanvasLayoutCategory: " .. type(S and S.RegisterCanvasLayoutCategory)
+    .. ", RegisterCanvasLayoutSubcategory: " .. type(S and S.RegisterCanvasLayoutSubcategory)
+    .. ", RegisterVerticalLayoutCategory: " .. type(S and S.RegisterVerticalLayoutCategory)
+    .. ", RegisterAddOnCategory: " .. type(S and S.RegisterAddOnCategory) .. ", OpenToCategory: " .. type(S and S.OpenToCategory)
+  out[#out + 1] = "InterfaceOptions_AddCategory: " .. type(rawget(_G, "InterfaceOptions_AddCategory"))
+    .. ", InterfaceOptionsFrame_OpenToCategory: " .. type(rawget(_G, "InterfaceOptionsFrame_OpenToCategory"))
+  -- 2026-12-18: Forever has none of the classic talent functions; it has C_ClassTalents / C_Traits. What they hold,
+  -- read only (getters by name, never a setter): the namespaces' function names, the active config, its trees,
+  -- each tree's points, and every learned node (place, rank, spell, sub-tree)
+  for _, ns in ipairs({ "C_SpecializationInfo", "C_ClassTalents", "C_Traits" }) do
+    local t, names = rawget(_G, ns), {}
+    if type(t) == "table" then for k in pairs(t) do names[#names + 1] = k end end
+    table.sort(names)
+    out[#out + 1] = ns .. ": " .. table.concat(names, ",")
+  end
+  local globals = {}
+  for k, v in pairs(_G) do
+    if type(k) == "string" and (k:find("Talent") or k:find("SpecGroup")) and (type(v) == "function" or k:find("Frame$")) then globals[#globals + 1] = k end
+  end
+  table.sort(globals)
+  out[#out + 1] = "globals with Talent: " .. table.concat(globals, ",")
+  local CT, TR = rawget(_G, "C_ClassTalents"), rawget(_G, "C_Traits")
+  local function try(f, ...) if type(f) ~= "function" then return nil end local ok, a, b = pcall(f, ...) if ok then return a, b end end
+  local function dump(v, depth)
+    depth = depth or 0
+    if type(v) ~= "table" then return tostring(v) end
+    if depth > 1 then return "{...}" end
+    local parts, n = {}, 0
+    for k, x in pairs(v) do n = n + 1; if n > 24 then parts[#parts + 1] = "..." break end parts[#parts + 1] = tostring(k) .. "=" .. dump(x, depth + 1) end
+    return "{" .. table.concat(parts, " ") .. "}"
+  end
+  local SI = rawget(_G, "C_SpecializationInfo")
+  for _, fn in ipairs({ "GetActiveSpecGroup", "GetNumSpecGroups", "GetSpecialization", "GetSpecializationInfo" }) do
+    if SI and SI[fn] then out[#out + 1] = "C_SpecializationInfo." .. fn .. ": " .. dump({ try(SI[fn]) }) end
+  end
+  local cfg = CT and (try(CT.GetActiveConfigID))
+  out[#out + 1] = "C_ClassTalents.GetActiveConfigID: " .. tostring(cfg)
+  if CT and CT.GetLastSelectedSavedConfigID then out[#out + 1] = "GetLastSelectedSavedConfigID: " .. dump({ try(CT.GetLastSelectedSavedConfigID) }) end
+  local info = cfg and TR and try(TR.GetConfigInfo, cfg)
+  out[#out + 1] = "C_Traits.GetConfigInfo: " .. dump(info)
+  for _, tree in ipairs(type(info) == "table" and info.treeIDs or {}) do
+    out[#out + 1] = ("tree %s: info %s"):format(tostring(tree), dump(try(TR.GetTreeInfo, cfg, tree)))
+    out[#out + 1] = ("tree %s: currency %s"):format(tostring(tree), dump(try(TR.GetTreeCurrencyInfo, cfg, tree, false), 0))
+    local nodes = try(TR.GetTreeNodes, tree) or {}
+    out[#out + 1] = ("tree %s: %d nodes"):format(tostring(tree), #nodes)
+    local learned = 0
+    for i, node in ipairs(nodes) do
+      local ni = try(TR.GetNodeInfo, cfg, node)
+      if type(ni) == "table" and ((ni.activeRank or 0) > 0 or (ni.ranksPurchased or 0) > 0 or i <= 2) then
+        local spell
+        local entry = ni.activeEntry and ni.activeEntry.entryID or (ni.entryIDs and ni.entryIDs[1])
+        local ei = entry and try(TR.GetEntryInfo, cfg, entry)
+        local di = type(ei) == "table" and ei.definitionID and try(TR.GetDefinitionInfo, ei.definitionID)
+        local sid = type(di) == "table" and (di.spellID or di.overriddenSpellID)
+        if sid then spell = (C_Spell and C_Spell.GetSpellName and try(C_Spell.GetSpellName, sid)) or (GetSpellInfo and try(GetSpellInfo, sid)) or sid end
+        if (ni.activeRank or 0) > 0 then learned = learned + 1 end
+        if learned <= 60 then
+          out[#out + 1] = ("  node %s x%s y%s rank %s/%s sub %s cond %s spell %s(%s)"):format(tostring(node), tostring(ni.posX), tostring(ni.posY),
+            tostring(ni.activeRank), tostring(ni.maxRanks), tostring(ni.subTreeID), tostring(ni.conditionIDs and #ni.conditionIDs), tostring(spell), tostring(sid))
+        end
+      end
+    end
+    out[#out + 1] = ("tree %s: %d learned nodes"):format(tostring(tree), learned)
+  end
   return out
 end
 function PW.HasTalent(wanted)
+  if not rawget(_G, "GetNumTalentTabs") then
+    local t = traitTalents()
+    for _, ni in ipairs(t and t.learned or {}) do if nodeSpellName(ni) == wanted then return true end end
+    return false
+  end
   for tab = 1, tonumber(call(GetNumTalentTabs)) or 0 do
     for i = 1, tonumber(call(GetNumTalents, tab)) or 0 do
       local name, rank = talentInfo(tab, i)
@@ -295,7 +457,7 @@ end
 -- weight, for the schools the spec casts (Pathway's estimate, 2026-12-04; Paladins' Seal of Righteousness is Holy)
 PW.SCHOOLS = {
   -- Arcane 0.75: an Arcane mage still casts Frostbolt (After Action's one fight with spell data, 2026-12-03: 34% of
-  -- Balfazar's damage was Frostbolt); at 1.0 a hat with only 19 Arcane damage beat 9 Int + 9 Sta (user, 2026-12-04)
+  -- the mage's damage was Frostbolt); at 1.0 a hat with only 19 Arcane damage beat 9 Int + 9 Sta (user, 2026-12-04)
   MAGE = { arcane = { arcane = 0.75 }, fire = { fire = 1 }, frost = { frost = 1 }, aoe = { frost = 0.5, arcane = 0.5 } },
   WARLOCK = { aff = { shadow = 1 }, demo = { shadow = 1 }, destro = { shadow = 1, fire = 0.5 } },
   PRIEST = { shadow = { shadow = 1 }, holy = { holy = 0.5 }, disc = { holy = 0.5 } },
@@ -311,8 +473,16 @@ local function schoolsOf(class, specKey, actKey)
   if f and f.schools and next(f.schools) then return f.schools end
   local c = PW.SCHOOLS[class or ""]
   if not c then return nil end
-  return actKey == "aoe" and c.aoe or c[specKey]
+  if actKey ~= "aoe" then return c[specKey] end
+  -- AoE farming with a spec (user 2026-12-18: AoE on a Frost spec): the spec's own schools in full, the AoE spells'
+  -- other schools at their AoE share (Pathway's estimate)
+  local out = {}
+  for k, v in pairs(c.aoe or {}) do out[k] = v end
+  for k, v in pairs(c[specKey or ""] or {}) do out[k] = math.max(out[k] or 0, v) end
+  return next(out) and out or nil
 end
+
+PW.SchoolsOf = schoolsOf
 
 -- Questing on top of ForeverDB's weights (Pathway's estimate, 2026-12-13): ForeverDB rates gear for group content, with
 -- Stamina at 0.1 for every damage dealer; solo you take the hits and drink between pulls, so Stamina, Intellect and
@@ -339,7 +509,9 @@ local ROLE_GROUP = { ["Melee damage"] = "physical", ["Ranged damage"] = "physica
 function PW.RoleGroup(role) return ROLE_GROUP[role or ""] or role end
 
 -- one build: a spec and an activity -> { key, title, priority, source, unverified, w }
-function PW.BuildFor(class, specKey, actKey)
+-- mix (nil: the spec alone): { style = "multi", with = { other spec keys }, lean = a spec key or nil }: one or more
+-- specs for the activity (user 2026-12-18); Pathway's estimate, ForeverDB has no weights for several specs.
+function PW.BuildFor(class, specKey, actKey, mix)
   local spec = specOf(class, specKey)
   local act
   for _, a in ipairs(PW.ACTIVITIES) do if a.key == actKey then act = a end end
@@ -392,13 +564,76 @@ function PW.BuildFor(class, specKey, actKey)
   if addArmor then w.armor = w.sta * PW.ARMOR_PER_STA end
   if actKey == "raid" and spec.careful and PW.HasTalent("Careful Aim") then for k, v in pairs(spec.careful) do w[k] = v end end
   if actKey ~= "raid" and class == "HUNTER" and PW.HasTalent("Careful Aim") then w.int = math.max(w.int or 0, w.agi or 0) end
-  local priority = src.priority or ("ForeverDB's weights: " .. PW.WeightText(w))
-  if actKey == "dungeon" and w.hit and not fdb then priority = priority .. ", plus some hit for dungeon bosses" end
-  if lessSta then priority = priority .. "; Stamina counts half in a group" end
-  if addArmor then priority = priority .. "; armour counts as part Stamina" end
+  -- where each part comes from, for the tooltip (user 2026-12-17: since ForeverDB it was hard to see what counts)
+  local notes = { fdb and actKey ~= "aoe" and "Weights: ForeverDB.net" or ("Weights: " .. tostring(src.source)) }
+  if layer then notes[#notes + 1] = "Questing solo: more Stamina, Intellect and Spirit, half Hit" end
+  if actKey == "dungeon" and w.hit and not fdb then notes[#notes + 1] = "Dungeons: some Hit for bosses" end
+  if lessSta then notes[#notes + 1] = "In a group: Stamina counts half" end
+  if addArmor then notes[#notes + 1] = "Armour counts as part Stamina" end
   -- the player's own weights (Advanced: stat weights) on top of the suggested ones
   local key = specKey .. ":" .. actKey
   local schools = schoolsOf(class, specKey, actKey)
+  local mixTitle
+  mix = PW.NormMix(mix)
+  local others = {}
+  for _, k in ipairs(mix and mix.with or {}) do
+    if k ~= specKey and specOf(class, k) then
+      local dup = false
+      for _, o in ipairs(others) do if o == k then dup = true end end
+      if not dup then others[#others + 1] = k end
+    end
+  end
+  if #others > 0 then
+    -- one or more specs for an activity (user 2026-12-18: "if I select Arcane and Fire ... suggest gear that is an
+    -- upgrade in spell power, Arcane or Fire", the same for every class). Each spec's suggested weights brought to the
+    -- same worth first (hybrid audit 2026-12-18: averaged raw, the spec with the bigger numbers won), then averaged,
+    -- a lean's spec counting twice. School damage: specs of one role (Arcane and Fire) count each spec's school in
+    -- full (half for specs you don't lean to); specs of different roles average theirs like the other stats.
+    local keys = { specKey }
+    for _, k in ipairs(others) do keys[#keys + 1] = k end
+    local lean = mix.lean
+    local parts, total, oneRole = {}, 0, true
+    local base
+    for _, k in ipairs(keys) do
+      local bd = PW.BuildFor(class, k, actKey)
+      if not bd then parts = nil break end
+      local size = PW.GearSize(bd.suggested)
+      base = base or size
+      local share = (lean and lean == k) and 2 or 1
+      parts[#parts + 1] = { b = bd, f = (size > 0 and base > 0) and base / size or 1, share = share, lean = lean ~= nil and lean ~= k }
+      total = total + share
+      if PW.RoleGroup(bd.spec.role) ~= PW.RoleGroup(spec.role) then oneRole = false end
+    end
+    if parts then
+      w = {}
+      local abs = {}
+      for _, pt in ipairs(parts) do
+        for k, v in pairs(pt.b.suggested) do
+          local sc = k:match("^sp_(.+)")
+          if sc then
+            local val = v * pt.f
+            if oneRole then abs[sc] = math.max(abs[sc] or 0, val * (pt.lean and 0.5 or 1))
+            else abs[sc] = (abs[sc] or 0) + val * pt.share / total end
+          else
+            w[k] = (w[k] or 0) + v * pt.f * pt.share / total
+          end
+        end
+      end
+      schools = nil
+      if (w.sp or 0) > 0 then
+        for sc, v in pairs(abs) do schools = schools or {}; schools[sc] = math.min(1, v / w.sp) end
+      end
+      local names = {}
+      for _, k in ipairs(keys) do names[#names + 1] = specOf(class, k).name end
+      local leanName = lean and specOf(class, lean) and specOf(class, lean).name
+      local how = oneRole and (PW.RoleGroup(spec.role) == "caster" and "plain spell power and each spec's school damage count"
+        or "each spec's stats count") or "each spec's stats count, brought to the same worth"
+      notes = { table.concat(names, " and ") .. ": " .. how .. (leanName and (", leaning " .. leanName) or ", evenly")
+        .. " (Pathway's estimate; ForeverDB has no weights for several specs)" }
+      key = table.concat(keys, "+") .. (lean and ("^" .. lean) or "") .. ":" .. actKey
+      mixTitle = table.concat(names, "/")
+    end
+  end
   if schools and w.sp then for school, share in pairs(schools) do w["sp_" .. school] = w.sp * share end end
   local suggested = copy(w)
   local cd = PW.CharData and PW:CharData()
@@ -417,10 +652,20 @@ function PW.BuildFor(class, specKey, actKey)
       end
     end
   end
-  if custom then priority = "Your weights: " .. PW.WeightText(w) end
-  return { key = key, title = spec.name .. " · " .. act.short, activity = act, spec = spec,
-    priority = priority, source = src.source, unverified = src.unverified, w = w, suggested = suggested,
-    custom = custom, statKeys = PW.WeightKeys(spec, suggested) }
+  if custom then notes[#notes + 1] = "Your own weights (Adjust stat weights)" end
+  if schools and w.sp then
+    local fromFdb = not mixTitle and fdb and actKey ~= "aoe" and fdb.schools and next(fdb.schools)
+    for school, share in pairs(schools) do
+      notes[#notes + 1] = ("%s damage on its own counts %s of Spell Damage (%s)"):format(school:gsub("^%l", string.upper),
+        PW.W and PW.W.shortNum and PW.W.shortNum(share) or tostring(share), fromFdb and "ForeverDB" or "Pathway's estimate")
+    end
+  end
+  local cg = PW.CLASS_GEAR[class or ""]
+  local priority, rates = PW.PriorityLine(w, spec.role, cg and cg.rangedName)
+  if custom then priority = priority .. "  (your weights)" end
+  return { key = key, title = (mixTitle or spec.name) .. " · " .. act.short, activity = act, spec = spec, mix = mixTitle and mix,
+    priority = priority, rates = rates, notes = notes, guide = src.priority, source = src.source, unverified = src.unverified,
+    w = w, suggested = suggested, custom = custom, statKeys = PW.WeightKeys(spec, suggested) }
 end
 
 -- stat weights shown to players: names, and which stats a build can weigh
@@ -450,6 +695,87 @@ function PW.WeightText(w)
   end
   return table.concat(parts, ", ")
 end
+-- the stat priority as players read it (user 2026-12-17: the raw weights, "Crit (per 1%) 11.2, Hit 11, Spell Damage 1",
+-- made Crit look ten times Spell Damage): ranked by what a typical item gives of each (1% Hit or Crit, 10 of a main
+-- stat), a display only (scores don't change). Returns the ranked line and the exchange rates against the main stat.
+local TYPICAL = { hit = 1, crit = 1, sp = 10, heal = 10, int = 10, agi = 10, str = 10, sta = 10, spi = 10, ap = 20, rap = 20,
+  mp5 = 4, def = 10, armor = 100, mdps = 5, rdps = 5 }
+local SHORT = { hit = "Hit", crit = "Crit", mp5 = "MP5", mdps = "Weapon DPS", rdps = "Ranged DPS", ap = "Attack Power",
+  rap = "Ranged AP" }
+local function unitText(k)
+  local n = TYPICAL[k] or 10
+  local name = SHORT[k] or PW.WEIGHT_NAMES[k] or k
+  if k == "hit" or k == "crit" then return n .. "% " .. name end
+  return n .. " " .. name
+end
+PW.STAT_TYPICAL = TYPICAL
+-- what one item's stat budget is worth to a set of weights: the best stat per budget point, as an item built for the
+-- spec stacks it. Budget per 10 points of a main stat (Pathway's estimate from Classic-era itemisation; healing and
+-- attack power come in bigger numbers than spell damage or strength). Armour, weapon damage and school damage left out.
+-- Two specs' weights are brought to the same worth to blend them (hybrid audit 2026-12-18).
+local BUDGET = { hit = 0.7, crit = 0.7, sp = 8.5, heal = 22, int = 10, agi = 10, str = 10, sta = 10, spi = 10, ap = 20,
+  rap = 25, mp5 = 4, def = 8 }
+function PW.GearSize(w)
+  local best = 0
+  for k, x in pairs(w or {}) do
+    local n = BUDGET[k]
+    if n and x > 0 and x * n > best then best = x * n end
+  end
+  return best
+end
+function PW.PriorityLine(w, role, rangedName)
+  w = w or {}
+  if rangedName and rangedName ~= "Ranged" then SHORT.rdps = rangedName .. " DPS" else SHORT.rdps = "Ranged DPS" end
+  local list = {}
+  for k, n in pairs(TYPICAL) do if (w[k] or 0) > 0 then list[#list + 1] = { k = k, v = w[k] * n } end end
+  table.sort(list, function(a, b) if a.v ~= b.v then return a.v > b.v end return a.k < b.k end)
+  local top = list[1] and list[1].v or 0
+  local names = {}
+  for _, e in ipairs(list) do
+    if e.v >= top * 0.1 and e.k ~= "armor" then names[#names + 1] = SHORT[e.k] or PW.WEIGHT_NAMES[e.k] or e.k end
+  end
+  -- the main stat: what the role is built on
+  local g = PW.RoleGroup(role)
+  local main = (g == "caster" and "sp") or (g == "healer" and ((w.heal or 0) > 0 and "heal" or "sp")) or (g == "tank" and "sta")
+    or ((w.agi or 0) > (w.str or 0) and "agi" or "str")
+  if (w[main] or 0) <= 0 then main = list[1] and list[1].k end
+  local rates = {}
+  local mw = main and w[main]
+  if mw and mw > 0 then
+    local mname = PW.WEIGHT_NAMES[main] or main
+    for _, e in ipairs(list) do
+      if e.k ~= main and e.v >= top * 0.05 then
+        local eq = e.v / mw
+        rates[#rates + 1] = ("%s = %s %s"):format(unitText(e.k), eq >= 10 and tostring(math.floor(eq + 0.5))
+          or (PW.W and PW.W.shortNum and PW.W.shortNum(math.floor(eq * 10 + 0.5) / 10) or tostring(eq)), mname)
+      end
+    end
+  end
+  return table.concat(names, " > "), rates
+end
+-- whether two specs want the same gear (plan 2026-12-18): their suggested dungeon weights, each stat counted by what a
+-- typical item gives (school damage too), compared by direction (cosine). Same gear: Pathway follows the talents
+-- quietly; different: it asks when a second tree reaches 10 points.
+local function gearVector(class, specKey)
+  local b = PW.BuildFor(class, specKey, "dungeon") or PW.BuildFor(class, specKey, "quest")
+  local v = {}
+  for k, x in pairs(b and b.suggested or {}) do
+    local n = TYPICAL[k] or (k:find("^sp_") and 10) or nil
+    if n and k ~= "armor" and x > 0 then v[k] = x * n end
+  end
+  return v
+end
+function PW.GearSimilarity(class, a, b)
+  if a == b then return 1 end
+  local va, vb = gearVector(class, a), gearVector(class, b)
+  local dot, na, nb = 0, 0, 0
+  for k, x in pairs(va) do na = na + x * x; dot = dot + x * (vb[k] or 0) end
+  for _, x in pairs(vb) do nb = nb + x * x end
+  if na == 0 or nb == 0 then return 0 end
+  return dot / math.sqrt(na * nb)
+end
+PW.SAME_GEAR = 0.9   -- (measured 2026-12-18: Arms/Fury 0.95, Hunter specs 0.95-0.98, Mage schools 0.80-0.84)
+function PW.SpecsWantSameGear(class, a, b) return PW.GearSimilarity(class, a, b) >= PW.SAME_GEAR end
 -- save one weight for a build (nil: back to suggested)
 function PW:SetWeight(buildKey, stat, value)
   local cd = PW:CharData()
@@ -463,12 +789,75 @@ function PW:ResetWeights(buildKey)
   if cd.weights then cd.weights[buildKey] = nil end
 end
 
--- this character's builds (spec x ticked activities); empty until picked
+-- each activity's spec and gear focus (user 2026-12-18: "on my dungeon build I'll be switching back to Arcane, my AoE
+-- will be my secondary Frost spec"): cd.actSpec[actKey] = { spec, mix }, kept for unticked activities too so ticking
+-- one again brings its choice back. cd.spec / cd.mix mirror the first ticked activity's (what "your spec" means in a
+-- report, and the spec a newly ticked activity starts with).
+-- an activity's specs past the first: { style = "multi", with = { keys }, lean }. Saves from before 0.39.120: a hybrid's
+-- "blend" (with = one key) becomes multi; a caster's "Spell power" styles ("talents", "third", "plain") go (user
+-- 2026-12-18: confusing; pick the specs instead)
+function PW.NormMix(m)
+  if type(m) ~= "table" then return nil end
+  local with = {}
+  if type(m.with) == "table" then for _, k in ipairs(m.with) do with[#with + 1] = k end
+  elseif type(m.with) == "string" and (m.style == "blend" or m.style == "multi") then with[1] = m.with end
+  if #with == 0 then return nil end
+  return { style = "multi", with = with, lean = m.lean }
+end
+local function copyMix(m) return PW.NormMix(m) end
+PW.CopyMix = copyMix
+-- an activity's specs as a list, the first the main one
+function PW.SpecList(spec, mix)
+  local out = { spec }
+  for _, k in ipairs((PW.NormMix(mix) or {}).with or {}) do if k ~= spec then out[#out + 1] = k end end
+  return out
+end
+-- saves from before (one spec for every activity, and with dual spec one such set per talent spec, cd.groups): each
+-- ticked activity keeps the spec it had; the other talent spec's activities are added with that spec's choice
+function PW:MigrateActSpec(cd)
+  cd = cd or PW:CharData()
+  if cd.actSpec or not cd.spec then return false end
+  cd.actSpec = {}
+  for k, v in pairs(cd.activities or {}) do if v then cd.actSpec[k] = { spec = cd.spec, mix = copyMix(cd.mix) } end end
+  for g, saved in pairs(cd.groups or {}) do
+    if g ~= cd.group and type(saved) == "table" and saved.spec then
+      for k, v in pairs(saved.activities or {}) do
+        if v and not cd.actSpec[k] then
+          cd.actSpec[k] = { spec = saved.spec, mix = copyMix(saved.mix) }
+          cd.activities = cd.activities or {}
+          cd.activities[k] = true
+        end
+      end
+    end
+  end
+  cd.groups = nil
+  return true
+end
+-- an activity's spec and focus (one never set: the character's spec)
+function PW:ActSpec(actKey, cd)
+  cd = cd or PW:CharData()
+  local a = cd.actSpec and cd.actSpec[actKey]
+  if a and a.spec then return a.spec, a.mix end
+  return cd.spec, cd.mix
+end
+-- cd.spec / cd.mix from the first ticked activity, in the panel's order
+function PW:MirrorSpec(cd)
+  cd = cd or PW:CharData()
+  for _, a in ipairs(PW.ACTIVITIES) do
+    if cd.activities and cd.activities[a.key] and cd.actSpec and cd.actSpec[a.key] then
+      cd.spec, cd.mix = cd.actSpec[a.key].spec, copyMix(cd.actSpec[a.key].mix)
+      return
+    end
+  end
+end
+
+-- this character's builds (each ticked activity with its own spec and focus); empty until picked
 function PW:ActiveBuilds()
   local _, class = call(UnitClass, "player")
   local cd = PW:CharData()
   local out = {}
   if not cd.spec then return out end
+  PW:MigrateActSpec(cd)
   -- AoE farming ticked before it was Mage-only: dropped (Questing instead when it was the only one)
   if cd.activities and cd.activities.aoe and not PW.AOE[class or ""] then
     cd.activities.aoe = nil
@@ -477,16 +866,28 @@ function PW:ActiveBuilds()
   end
   for _, act in ipairs(PW.ActivitiesFor(class)) do
     if cd.activities and cd.activities[act.key] then
-      local b = PW.BuildFor(class, cd.spec, act.key)
-      if b then out[#out + 1] = { key = b.key, title = b.title, w = b.w, build = b } end
+      local spec, mix = PW:ActSpec(act.key, cd)
+      local b = PW.BuildFor(class, spec, act.key, mix)
+      if b then out[#out + 1] = { key = b.key, title = b.title, w = b.w, build = b, act = act.key, spec = spec, mix = mix } end
     end
   end
   return out
 end
 
-function PW:SetBuild(specKey, activities)
+-- every activity given the same spec and focus (tests, audits, and "use this spec for everything")
+function PW:SetBuild(specKey, activities, mix)
+  local plan = {}
+  for k, v in pairs(activities or {}) do if v then plan[k] = { spec = specKey, mix = copyMix(mix) } end end
+  PW:SetPlan(activities, plan)
+end
+-- what you play and each activity's spec: activities { key = true }, plan { key = { spec, mix } } (entries for
+-- unticked activities are kept as their choice for later)
+function PW:SetPlan(activities, plan)
   local cd = PW:CharData()
-  cd.spec, cd.activities, cd.builds = specKey, activities, nil
+  cd.actSpec = cd.actSpec or {}
+  for k, v in pairs(plan or {}) do if v.spec then cd.actSpec[k] = { spec = v.spec, mix = copyMix(v.mix) } end end
+  cd.activities, cd.builds, cd.groups = activities, nil, nil
+  PW:MirrorSpec(cd)
   PW.setIndex = 1
   PW:Recompute()
   PW:Changed()

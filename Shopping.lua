@@ -153,6 +153,18 @@ Shop.SyncMail = syncMail
 
 -- how many you have: bags and bank, plus bought and still in the mail; gear also counts when worn
 local function haveCount(e)
+  -- a random-bonus piece ("of the Eagle"): only that very version counts, in the bags, the bank as last seen or worn
+  -- (user 2026-12-18 screenshot: Bloodwoven Pads of the Eagle read Got, from another version of the pads; the game's
+  -- count is by item, whatever its bonus)
+  if e.kind == "gear" and type(e.key) == "string" and e.key:find(":", 1, true) and PW.keyOf and PW.OwnedGear then
+    local n = 0
+    for _, o in ipairs(PW.OwnedGear()) do if PW.keyOf(o.link) == e.key then n = n + 1 end end
+    for slot = 1, 19 do
+      local link = call(GetInventoryItemLink, "player", slot)
+      if link and PW.keyOf(link) == e.key then n = n + 1 end
+    end
+    return n + inMail(e.id)
+  end
   local n = bagCount(e.id) + inMail(e.id)
   if n == 0 and e.kind == "gear" then
     for slot = 1, 19 do
@@ -539,9 +551,9 @@ local function build()
       if p.folder then Shop.SetFolderOn(p.folder.name, self:GetChecked() and true or false) end
     end)
     r.check:SetScript("OnEnter", function(self)
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      PW.TipOwner(self, f)
       GameTooltip:SetText("Buy this folder")
-      GameTooltip:AddLine("Unticked: left out of the total and of Search all, but kept on the list.", .9, .9, .9, true)
+      GameTooltip:AddLine("Unticked: kept, but left out of the total and Search all.", .9, .9, .9, true)
       GameTooltip:Show()
     end)
     r.check:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -552,29 +564,29 @@ local function build()
     end)
     r:SetScript("OnEnter", function(self)
       if self.folder then
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        PW.TipOwner(self, f)
         GameTooltip:SetText(self.folder.label)
-        GameTooltip:AddLine("Click to " .. (self.folder.open and "close" or "open") .. " this folder. The x takes the whole folder off the list.", .9, .9, .9, true)
-        GameTooltip:Show()
+        GameTooltip:Show()   -- (what a click does is plain: user 2026-12-18)
         return
       end
       if not self.it then return end
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      PW.TipOwner(self, f)
       if self.it.e.link then pcall(GameTooltip.SetHyperlink, GameTooltip, self.it.e.link) else GameTooltip:SetText(self.it.name) end
       -- (Have and Need are its columns: only what the list asks for in all; user 2026-12-07)
-      GameTooltip:AddLine(("Needed for the list: %d"):format(self.it.e.need or 1), 1, 1, 1)
-      GameTooltip:AddLine("You have counts your bags and bank.", .6, .6, .6, true)
-      if self.mail then GameTooltip:AddLine(self.mail .. " bought and waiting in your mailbox (counted as yours).", .4, 1, .4, true) end
+      GameTooltip:AddLine(("Needed: %d"):format(self.it.e.need or 1), 1, 1, 1)
+      if self.mail then GameTooltip:AddLine(self.mail .. " in your mailbox (counted)", .4, 1, .4, true) end
       local it = self.it
       if it.vendor and it.missing > 0 then
         local cheaper = not it.cost or it.vcost < it.cost
-        GameTooltip:AddLine(("A vendor sells it: %s each, %s for the %d still to buy.%s"):format(money(it.vendor), money(it.vcost), it.missing,
-          cheaper and (it.cost and " Cheaper than the Auction House." or "") or " The Auction House is cheaper now."),
+        GameTooltip:AddLine(("Vendor: %s each%s"):format(money(it.vendor),
+          cheaper and (it.cost and ", cheaper than the AH" or "") or ", the AH is cheaper"),
           cheaper and .4 or .9, cheaper and 1 or .9, cheaper and .4 or .9, true)
       end
-      GameTooltip:AddLine(self.it.missing > 0 and "Click to search the Auction House for it." or "You have enough of these.", .9, .9, .9, true)
+      GameTooltip:AddLine(self.it.missing > 0 and "Click to search the AH" or "You have enough", .7, .7, .7, true)
       GameTooltip:Show()
+      PW.CompareAway(GameTooltip, f)
     end)
+    r:SetScript("OnUpdate", function(self) if GameTooltip:IsOwned(self) then PW.CompareAway(GameTooltip, f) end end)
     r:SetScript("OnLeave", function() GameTooltip:Hide() end)
     rows[i] = r
   end

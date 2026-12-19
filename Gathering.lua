@@ -8,7 +8,7 @@ PW.GATHER = {
   Herbalism = {
     see = "grows",
     source = "Wowhead Forever herbalism overview (Nodge, updated 2026-11-09)",
-    tip = "Herbs stay yellow about 40 points after they turn orange in Forever; keep picking everything you pass.",
+    tip = "Pick everything you pass: herbs stay yellow about 40 points past orange.",
     bands = {
       { 1, 70, "Any starter zone", { 2447, 765, 2449 } },
       { 70, 115, "Darkshore or Loch Modan", { 785, 2450, 3820 } },
@@ -23,7 +23,7 @@ PW.GATHER = {
   Fishing = {
     see = "you catch",
     source = "Wowhead Forever fishing overview (Nodge, updated 2026-11-24); catches from Wowhead Forever's zone fishing tables",
-    tip = "Every fish caught is a skill point, wherever you fish; lures and a better pole mean fewer misses.",
+    tip = "Every catch is a point, anywhere. Lures and a better pole miss less.",
     bands = {
       -- zones only, like the other gathering professions; how to learn each rank is its own line, at the cap
       -- (user 2026-12-05: "buy Expert Fishing" showed under every fish, though it was learned long ago)
@@ -39,7 +39,7 @@ PW.GATHER = {
   Skinning = {
     see = "you skin",
     source = "Wowhead Forever skinning overview (Nodge, updated 2026-11-26); leathers per band worked out from the mob levels you can skin",
-    tip = "You can skin mobs up to level 20 at skill 100, then level x 5 (a level 42 beast needs 210). Skin what others leave too, once looted.",
+    tip = "Skill needed: level x 5 above level 20 (a level 42 beast needs 210).",
     bands = {
       { 1, 75, "Any starter zone (Elwynn Forest, Durotar)", { 2934, 2318, 783, 249427 } },
       { 75, 125, "The Barrens, Loch Modan or Darkshore", { 2318, 783, 2319, 249427 } },
@@ -52,7 +52,7 @@ PW.GATHER = {
   Mining = {
     see = "you mine",
     source = "Wowhead Forever mining overview (Nodge, updated 2026-11-21)",
-    tip = "Veins stay yellow a little longer in Forever. Smelting levels you too, up to 185 (Copper, Tin, Bronze, Silver, Iron, Gold) if ore is cheap.",
+    tip = "Smelting levels you too, up to 185, if ore is cheap.",
     bands = {
       { 1, 65, "Any starter zone (Copper Veins)", { 2770, 2835, 774, 818, 249391 } },
       { 65, 125, "Ashenvale, Redridge Mountains, The Barrens or Thousand Needles (Tin from 65, Silver from 75)", { 2771, 2775, 2836, 1206, 1210, 249391 } },

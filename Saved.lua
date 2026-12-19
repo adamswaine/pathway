@@ -147,11 +147,10 @@ function S.Star(parent, anchor, point, x, y, get, hovers)
   end
   local function tipOn(self)
     local u = get()
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    PW.TipOwner(self)
     local saved = u and S.Has(u.key)
     GameTooltip:SetText(saved and "Saved for later" or "Save for later")
-    GameTooltip:AddLine(saved and "On your Saved tab. Click to take it off."
-      or "Keep it on your Saved tab, with its price and where it's from, even if it sells on the Auction House.", .9, .9, .9, true)
+    GameTooltip:AddLine(saved and "Click to take it off." or "Keeps it on your Saved tab, even if it sells.", .9, .9, .9, true)
     GameTooltip:Show()
   end
   b:SetScript("OnClick", function(self)
@@ -187,7 +186,7 @@ function S.Minus(parent, key)
     PW:PaintCharacterTab()
   end)
   b:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText("Remove from Saved"); GameTooltip:Show()
+    PW.TipOwner(self); GameTooltip:SetText("Remove from Saved"); GameTooltip:Show()
   end)
   b:SetScript("OnLeave", function() GameTooltip:Hide() end)
   return b
@@ -225,8 +224,8 @@ local function lineTip(self)
     e.set or "this build", W.pctText({ pct = e.pct }, true), e.where or "?", e.price and e.price > 0 and (" at " .. W.money(e.price)) or ""),
     .7, .7, .7, true)
   local slot, on = triedSlot(e, st)
-  GameTooltip:AddLine(slot and (on and "Trying this on. Click to take it off." or "Click to try it on.")
-    or "It can't be tried on: it isn't an upgrade now.", .7, .7, .7, true)
+  GameTooltip:AddLine(slot and (on and "Click to take it off" or "Click to try it on")
+    or "Not an upgrade now", .7, .7, .7, true)
   GameTooltip:Show()
   W.solidTip(GameTooltip)
 end

@@ -42,6 +42,7 @@ function P.Mark(u)
   if not (s and s.map and s.x) then return false end
   local p = { map = s.map, x = s.x, y = s.y, kind = s.kind, item = u.d and u.d.name, icon = u.d and u.d.icon,
     id = u.id or tonumber(tostring(u.key):match("^(%d+)")), who = s.kind == "quest" and s.giver or s.name, quest = s.kind == "quest" and s.name or nil,
+    qid = s.kind == "quest" and tonumber(s.quest) or nil,   -- (the tracker's chain under it, 2026-12-18)
     zone = s.zone, dungeon = s.dungeon, fdb = s.fdb or nil,
     -- a trainer: what it's for, so the pin goes once that's done (prof and cap: a rank; spell: a recipe)
     prof = u.prof, cap = u.cap, spell = u.spell }
@@ -194,14 +195,14 @@ local function pinFrame(i, parent)
   f:SetScript("OnEnter", function(self)
     local p = self.key and pins()[self.key]
     if not p then return end
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    PW.TipOwner(self)
     GameTooltip:SetText("Pathway: " .. (p.item or "waypoint"))
     if p.kind == "trainer" then GameTooltip:AddLine("Trainer: " .. (p.who or "a trainer") .. (p.zone and (", " .. p.zone) or ""), 1, 1, 1, true)
     elseif p.kind == "vendor" then GameTooltip:AddLine("Sold by " .. (p.who or "a vendor"), 1, 1, 1, true)
     elseif p.kind == "drop" then GameTooltip:AddLine("Dropped by " .. (p.who or "a creature") .. (p.dungeon and (" in " .. p.dungeon .. " (entrance)") or ""), 1, 1, 1, true)
     else GameTooltip:AddLine("Reward from " .. (p.quest or "a quest") .. (p.who and (", given by " .. p.who) or ""), 1, 1, 1, true) end
     if p.fdb then GameTooltip:AddLine(PW.W.FDB_CREDIT, .6, .6, .6, true) end   -- its terms
-    GameTooltip:AddLine("Click: an arrow on screen points here.  Right-click: take the pin off.", .7, .7, .7, true)
+    GameTooltip:AddLine("Click: arrow. Right-click: remove.", .7, .7, .7, true)
     GameTooltip:Show()
   end)
   f:SetScript("OnLeave", function() GameTooltip:Hide() end)

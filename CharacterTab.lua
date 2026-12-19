@@ -21,7 +21,6 @@ local SLOTS = { { 1, "CharacterHeadSlot" }, { 2, "CharacterNeckSlot" }, { 3, "Ch
   { 16, "CharacterMainHandSlot" }, { 17, "CharacterSecondaryHandSlot" }, { 18, "CharacterRangedSlot" } }
 -- Blizzard's sidebar panes hidden while ours shows; their stats pane stays, with what a try-on changes beside each
 -- stat (2026-12-04)
-local BLIZZ_PANES = { "PaperDollTitlesPane", "PaperDollEquipmentManagerPane" }
 
 
 local built, active, tab, pane, covers = false, false, nil, nil, {}
@@ -97,13 +96,109 @@ local UPGRADES_ICON = "Interface\\AddOns\\Pathway\\Media\\Pathway"
 -- (user 2026-12-05: one app, so one way in that looks the same in both windows)
 -- (its icon is the anvil, as the old sidebar button's: user 2026-12-05)
 local sideTab
+-- The window's own tabs down its right edge (Forever: CharacterFrameModeTab1.., Character first). While Upgrades is
+-- open only our tab is lit, and a click on any of theirs closes Upgrades, as one tab replaces another (user 2026-12-18:
+-- the Character tab stayed lit beside ours, and clicking it did nothing, so the only way out was our tab again).
+local modeTabs, modeHooked, modeUnlit = {}, {}, {}
+local function findModeTabs()
+  local out = {}
+  for i = 1, 12 do
+    local t = G("CharacterFrameModeTab" .. i)
+    if t and t ~= sideTab then out[#out + 1] = t end
+  end
+  return out
+end
+-- A tab's "lit" look: unticking it (SetChecked) isn't always enough (user 2026-12-18: the Character tab stayed yellow
+-- with Upgrades open). Its pieces are compared with an unlit tab's of the same kind, in order: a piece shown on the lit
+-- one and hidden on the unlit one is its selection mark, hidden while Upgrades is open and shown again after.
+local function regionsOf(t)
+  local out = {}
+  if t.GetRegions then for _, r in ipairs({ t:GetRegions() }) do out[#out + 1] = r end end
+  return out
+end
+local modeHidden = {}   -- region -> true: selection marks we hid
+local function describeTab(t)
+  local out = { tostring(t.GetName and t:GetName()) .. " checked=" .. tostring(t.GetChecked and t:GetChecked())
+    .. " type=" .. tostring(t.GetObjectType and t:GetObjectType()) }
+  for i, r in ipairs(regionsOf(t)) do
+    local key
+    for k, v in pairs(t) do if v == r then key = k end end
+    local layer = r.GetDrawLayer and r:GetDrawLayer()
+    local tex = r.GetTexture and r:GetTexture()
+    local atlas = r.GetAtlas and r:GetAtlas()
+    out[#out + 1] = ("%d %s %s %s tex=%s atlas=%s shown=%s"):format(i, tostring(key), tostring(r.GetObjectType and r:GetObjectType()),
+      tostring(layer), tostring(tex), tostring(atlas), tostring(r.IsShown and r:IsShown()))
+  end
+  return out
+end
+local function unlitRef(lit)
+  for _, t in ipairs(modeTabs) do
+    if t ~= lit and t.IsShown and t:IsShown() and not (t.GetChecked and t:GetChecked()) then return t end
+  end
+end
+local function hideMarks(t)
+  local ref = unlitRef(t)
+  if not ref then return end
+  local a, b = regionsOf(t), regionsOf(ref)
+  if #a ~= #b then return end
+  for i, r in ipairs(a) do
+    local o = b[i]
+    if r ~= t.Icon and r.IsShown and r:IsShown() and o.IsShown and not o:IsShown() then
+      r:Hide(); modeHidden[r] = t
+    end
+  end
+end
 local function syncSide()
   if not sideTab then return end
   local pd = G("PaperDollFrame")
   local on = active and (not pd or pd:IsVisible()) and true or false
   if sideTab.SetChecked then sideTab:SetChecked(on) end
   if sideTab.sel then sideTab.sel:SetShown(on) end
+  if #modeTabs == 0 then modeTabs = findModeTabs() end
+  if on and #modeTabs > 0 and PathwayDB and not PW._modeReported then
+    -- what the window's tabs are made of, once a session, in case the lit look still shows (read on the PC)
+    PW._modeReported = true
+    local rep = { at = time() }
+    for i, t in ipairs(modeTabs) do if i <= 2 then rep["tab" .. i] = describeTab(t) end end
+    PathwayDB.modeTabReport = rep
+  end
+  for _, t in ipairs(modeTabs) do
+    if on then
+      if t.GetChecked and t:GetChecked() then modeUnlit[t] = true end
+      if modeUnlit[t] then
+        hideMarks(t)
+        if t.GetChecked and t:GetChecked() then pcall(t.SetChecked, t, false) end
+        for r, owner in pairs(modeHidden) do if owner == t and r:IsShown() then r:Hide() end end   -- (the game re-showing one)
+      end
+    elseif modeUnlit[t] then
+      modeUnlit[t] = nil
+      local back = pd and pd:IsVisible() and t == modeTabs[1]
+      for r, owner in pairs(modeHidden) do
+        if owner == t then modeHidden[r] = nil; if back then r:Show() end end
+      end
+      -- lit again only if its page is the one showing (the Character tab, on the Character page)
+      if back then pcall(t.SetChecked, t, true) end
+    end
+  end
 end
+-- (set below, once the panel exists: closes Upgrades)
+local closeFromModeTab
+local function hookModeTabs()
+  if #modeTabs == 0 then modeTabs = findModeTabs() end
+  for _, t in ipairs(modeTabs) do
+    if not modeHooked[t] and t.HookScript then
+      modeHooked[t] = true
+      local function hit(self, button)
+        if button and button ~= "LeftButton" then return end
+        if self.IsMouseOver and not self:IsMouseOver() then return end   -- (released off the tab: no click)
+        if active and closeFromModeTab then closeFromModeTab(self) end
+      end
+      pcall(t.HookScript, t, "OnMouseUp", hit)
+      pcall(t.HookScript, t, "OnClick", hit)
+    end
+  end
+end
+PW._modeTabs = function() return modeTabs end   -- (for tests)
 
 
 ---------------------------------------------------------------------------
@@ -172,8 +267,9 @@ local function ownedCompare(self)
   t:ClearAllPoints()
   t:SetPoint("TOPLEFT", GameTooltip, "TOPRIGHT", 0, -10)
   pcall(t.SetHyperlink, t, link)
-  if where == "worn" then t:AddLine("What you wear now", .7, .7, .7, true)
-  else t:AddLine(where == "bank" and "Your best for this build, in your bank" or "Your best for this build, in your bags", 1, .5, .1, true) end
+  -- the same words as Pathway's tooltip rows (user 2026-12-17)
+  t:AddLine("Your best item for this build (" .. ((where == "bank" and "in your bank") or (where == "bags" and "in your bags")
+    or "equipped") .. ")", .7, .7, .7, true)
   addStatChanges(t, self.link, link)
   t.pwLink = link
   t:Show()
@@ -308,7 +404,7 @@ local function besidePanel(self, host)
       return
     end
   end
-  GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+  PW.TipOwner(self)
 end
 -- an item's tooltip: the item, Pathway's block (tierLines) and its click hint (extra), what it's compared with
 -- (cmpLink: your best from the bags or bank; wornLink: what you wear, compared only in the collapsed panel). The item
@@ -424,7 +520,10 @@ function PW.UpgradeInfo(u, res, set, row)
     else
       extra[#extra + 1] = { W8 .. "Quest: " .. (src.name or "?") .. "|r", W8 .. where .. mark .. "|r" }
       if (src.req or 0) > res.level then extra[#extra + 1] = RED .. "The quest needs level " .. src.req .. ".|r" end
-      if src.before and #src.before > 0 then extra[#extra + 1] = WARN .. "Do first: " .. table.concat(src.before, ", ") .. "|r" end
+      if src.before and #src.before > 0 then
+        local more = (src.steps or #src.before) - #src.before
+        extra[#extra + 1] = WARN .. "Do first: " .. table.concat(src.before, ", ") .. (more > 0 and (", and " .. more .. " more") or "") .. "|r"
+      end
     end
   end
   if u.random then
@@ -471,7 +570,7 @@ local function actDo(u)
 end
 local function actTip(owner, u)
   if not u then return end
-  GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+  PW.TipOwner(owner)
   if u.src then
     local title, lines = PW.World.Describe(u.src, PW.Pins.Has(u.key))
     GameTooltip:SetText(title)
@@ -479,7 +578,7 @@ local function actTip(owner, u)
   else
     local on = PW.Shop.Has(u.key)
     GameTooltip:SetText(on and "On your shopping list" or "Add to your shopping list")
-    GameTooltip:AddLine(on and "Click to take it off the list." or "It opens beside the Auction House next time you're there.", .9, .9, .9, true)
+    GameTooltip:AddLine(on and "Click to take it off." or "Opens beside the Auction House.", .9, .9, .9, true)
   end
   GameTooltip:Show()
 end
@@ -818,7 +917,7 @@ end
 
 local function tip(b, head, body)
   b:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText(head)
+    PW.TipOwner(self); GameTooltip:SetText(head)
     GameTooltip:AddLine(body, .9, .9, .9, true); GameTooltip:Show()
   end)
   b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -856,7 +955,7 @@ local function buildPane()
   pane.settingsBtn = settingsBtn
   settingsBtn:SetPoint("TOPRIGHT", -8, -2)
   settingsBtn:SetScript("OnClick", function() PW:Toggle(1) end)
-  tip(settingsBtn, "Settings", "Your spec, builds and weights.")
+  tip(settingsBtn, "Settings", "Your spec, what you play, where to look, stat priorities and tooltips.")
   -- every slot at once, beside the Character window (user 2026-12-09, option B of 2026-12-07)
   -- (user 2026-12-09: says "Expand"; "Collapse" while it's open). Only when UpgradeTable.lua is loaded: the GitHub
   -- main branch leaves it out until it's finished (spec/DEV.md, test and main branches)
@@ -872,17 +971,15 @@ local function buildPane()
     -- greyed while there's no room beside the Character window, its tooltip saying why (user 2026-12-10: not a chat line)
     if pane.allBtn.SetMotionScriptsWhileDisabled then pane.allBtn:SetMotionScriptsWhileDisabled(true) end
     pane.allBtn:SetScript("OnEnter", function(self)
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      PW.TipOwner(self)
       if not PW.UpgradeTable.HasRoom() then
         GameTooltip:SetText("No room to expand")
-        GameTooltip:AddLine("There isn't room beside the Character window for the table. Close the window on its left "
-          .. "(Professions, for example) and it can open"
-          .. (PathwayDB.tableOpen and "; it comes back by itself." or "."), .9, .9, .9, true)
+        GameTooltip:AddLine("Close the window beside the Character window first.", .9, .9, .9, true)
       else
         -- (user 2026-12-11: short; the panel shows every slot too now)
         local open = PW.UpgradeTable.Showing()
         GameTooltip:SetText(open and "Collapse" or "Expanded view")
-        GameTooltip:AddLine(open and "Back to the compact panel." or "A bigger view beside the Character window.", .9, .9, .9, true)
+
       end
       GameTooltip:Show()
     end)
@@ -903,38 +1000,6 @@ local function buildPane()
     return out
   end)
   pane.keyBtn:SetSize(40, 18)
-  -- Debug (user 2026-12-11, for testing with a friend): a menu to switch the panel's view. View 1: the Best page;
-  -- View 2: the strip of slot buttons, as before 0.39.57
-  pane.debugBtn = PW.W.button(pane, 56, 18, "Debug")
-  if pane.debugBtn.SetNormalFontObject then pcall(pane.debugBtn.SetNormalFontObject, pane.debugBtn, "GameFontNormalSmall"); pcall(pane.debugBtn.SetHighlightFontObject, pane.debugBtn, "GameFontHighlightSmall") end
-  pane.debugBtn:SetScript("OnClick", function(self)
-    local v = PW.PanelLayout()
-    local function pick(n) return function() PathwayDB.panelLayout = n; PW.charSel = nil; PW:PaintCharacterTab() end end
-    local items = {
-      { header = "Panel view" },
-      { text = "View 1: Best page", radio = true, checked = v == 1, onClick = pick(1),
-        tip = "Each slot's top pick on one page, the best buy today in green. Click a slot's name for all its options." },
-      { text = "View 2: Slot buttons", radio = true, checked = v == 2, onClick = pick(2),
-        tip = "The old way: a button for each slot with an upgrade, its options below." },
-    }
-    -- View 1's look, to compare in game (user 2026-12-11)
-    items[#items + 1] = { header = "View 1: see-more mark" }
-    -- which side of the slot's name, for every mark below (user 2026-12-11)
-    for _, side in ipairs({ { "left", "Left of the name" }, { "right", "Right of the name" } }) do
-      items[#items + 1] = { text = side[2], box = true, checked = PW.SeeMoreSide() == side[1],
-        onClick = function() PathwayDB.dbgSeeSide = side[1]; PW:PaintCharacterTab() end }
-    end
-    for i, o in ipairs(PW.SEE_MORE) do
-      items[#items + 1] = { text = o.text, radio = true, checked = (PathwayDB.dbgSeeMore or 1) == i,
-        onClick = function() PathwayDB.dbgSeeMore = i; PW:PaintCharacterTab() end }
-    end
-    items[#items + 1] = { header = "View 1: star" }
-    for _, o in ipairs(PW.STAR_SPOTS) do
-      items[#items + 1] = { text = o.text, radio = true, checked = PW.StarSpot() == o.key,
-        onClick = function() PathwayDB.dbgStar = o.key; PW:PaintCharacterTab() end }
-    end
-    PW.W.menu(self, items)
-  end)
   resetBtn = PW.W.button(pane, 100, 22, "Take off all")
   resetBtn:SetPoint("TOPRIGHT", -12, -30)
   -- everything being tried on, onto the shopping list
@@ -971,7 +1036,9 @@ local function buildPane()
       local act = bd and bd.activity
       GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
       GameTooltip:SetText(((act and (act.tipName or act.short)) or "") .. " " .. ((bd and bd.spec and bd.spec.name) or "") .. " Build")
-      GameTooltip:AddLine("Click Settings to modify weights.", .9, .9, .9, true)
+      -- what it looks for, at a glance (user 2026-12-17: hard to see what stats count since ForeverDB)
+      if bd and bd.priority and bd.priority ~= "" then GameTooltip:AddLine(bd.priority, 1, .82, 0, true) end
+
       GameTooltip:Show()
     end)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -983,8 +1050,7 @@ local function buildPane()
   pane.savedTab:SetScript("OnClick", function() PW.panelView = "saved"; PW:PaintCharacterTab() end)
   pane.savedTab:SetScript("OnEnter", function(self)
     -- (user 2026-12-11: cut right down)
-    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:SetText("Saved")
-    GameTooltip:AddLine("Items you've starred.", .9, .9, .9, true)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:SetText("Saved: items you've starred")
     GameTooltip:Show()
   end)
   pane.savedTab:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -993,8 +1059,7 @@ local function buildPane()
     pane.previewTab = PW.W.flatTab(pane, "Preview")
     pane.previewTab:SetScript("OnClick", function() PW.panelView = "preview"; PW:PaintCharacterTab() end)
     pane.previewTab:SetScript("OnEnter", function(self)
-      GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:SetText("Preview")
-      GameTooltip:AddLine("What you're trying on.", .9, .9, .9, true)
+      GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:SetText("Preview: what you're trying on")
       GameTooltip:Show()
     end)
     pane.previewTab:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1120,9 +1185,54 @@ local function buildPane()
   empty.head:SetPoint("LEFT"); empty.head:SetPoint("RIGHT")
   empty.btn = PW.W.button(empty, 170, 24, "Configure Addon")
   empty.btn:SetPoint("TOP", empty.body, "BOTTOM", 0, -16)
-  empty.btn:SetScript("OnClick", function() PW:Toggle(1) end)
+  empty.btn:SetScript("OnClick", function() if PW:IsSetUp() then PW:Toggle(1) else PW:Setup() end end)
   empty:Hide()
+  -- the gear focus question takes the panel over, as first setup does (user 2026-12-18)
+  pane.focus = PW.FocusPanel(pane)
+  pane.focus:SetPoint("TOPLEFT", 20, -60); pane.focus:SetPoint("BOTTOMRIGHT", -20, 10)
   msg = empty.head   -- kept for older code paths that set the message text
+end
+
+-- the Debug menu (user 2026-12-11, for testing with a friend; on Settings > Advanced since 2026-12-18, plan step 4; that tab only after /pw debug): the
+-- panel's view (View 1: the Best page; View 2: the strip of slot buttons, as before 0.39.57), View 1's looks to compare,
+-- and the talent question's test
+function PW.DebugMenuItems()
+  local v = PW.PanelLayout()
+  local function pick(n) return function() PathwayDB.panelLayout = n; PW.charSel = nil; PW:PaintCharacterTab() end end
+  local items = {
+    { header = "Panel view" },
+    { text = "View 1: Best page", radio = true, checked = v == 1, onClick = pick(1),
+      tip = "Each slot's top pick on one page, the best buy today in green. Click a slot's name for all its options." },
+    { text = "View 2: Slot buttons", radio = true, checked = v == 2, onClick = pick(2),
+      tip = "The old way: a button for each slot with an upgrade, its options below." },
+  }
+  -- View 1's look, to compare in game (user 2026-12-11)
+  items[#items + 1] = { header = "View 1: see-more mark" }
+  -- which side of the slot's name, for every mark below (user 2026-12-11)
+  for _, side in ipairs({ { "left", "Left of the name" }, { "right", "Right of the name" } }) do
+    items[#items + 1] = { text = side[2], box = true, checked = PW.SeeMoreSide() == side[1],
+      onClick = function() PathwayDB.dbgSeeSide = side[1]; PW:PaintCharacterTab() end }
+  end
+  for i, o in ipairs(PW.SEE_MORE) do
+    items[#items + 1] = { text = o.text, radio = true, checked = (PathwayDB.dbgSeeMore or 1) == i,
+      onClick = function() PathwayDB.dbgSeeMore = i; PW:PaintCharacterTab() end }
+  end
+  -- the talent banner's test (user 2026-12-18): pretend points in another tree, then back
+  items[#items + 1] = { header = "Talent question (test)" }
+  items[#items + 1] = { text = "Show it: 12 points in another tree", radio = true, checked = PW.focusTestMode == "on",
+    onClick = function() PW.FocusTest("on") end,
+    tip = "Pretends a tree outside your gear focus has 12 points, so Pathway asks which gear to find. Your answer changes your focus until you stop the test." }
+  items[#items + 1] = { text = "Show it: that tree your biggest", radio = true, checked = PW.focusTestMode == "top",
+    onClick = function() PW.FocusTest("top") end,
+    tip = "Pretends the other tree has more points than yours: the case where Pathway asks again after you chose Stay." }
+  items[#items + 1] = { text = "Stop the test", radio = true, checked = PW.focusTestMode == nil,
+    onClick = function() PW.FocusTest("off") end, tip = "Your own talents and gear focus come back." }
+  items[#items + 1] = { header = "View 1: star" }
+  for _, o in ipairs(PW.STAR_SPOTS) do
+    items[#items + 1] = { text = o.text, radio = true, checked = PW.StarSpot() == o.key,
+      onClick = function() PathwayDB.dbgStar = o.key; PW:PaintCharacterTab() end }
+  end
+  return items
 end
 
 -- a build tab: the game's tab button with the activity's short name (the spec is the same on every tab; it's in
@@ -1152,7 +1262,7 @@ function dockTop(host)
     local f = tbl(host[k])
     if f and f.GetFrameLevel then lvl = math.max(lvl, (f:GetFrameLevel() or 0) + 3) end
   end
-  for _, b in ipairs({ settingsBtn, pane.allBtn, pane.debugBtn, pane.keyBtn, resetBtn, pane.listAll, pane.savedTab, pane.previewTab or false, unpack(buildBtns) }) do
+  for _, b in ipairs({ settingsBtn, pane.allBtn or false, pane.keyBtn, resetBtn, pane.listAll, pane.savedTab, pane.previewTab or false, unpack(buildBtns) }) do
     if b then
       b:SetParent(host)
       -- (on the expanded view's layer, under other windows, or back on the panel's)
@@ -1164,9 +1274,8 @@ function dockTop(host)
   -- all on the tab row's right
   settingsBtn:ClearAllPoints(); settingsBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", host == pane and -8 or -30, -3)
   if pane.allBtn then pane.allBtn:ClearAllPoints(); pane.allBtn:SetPoint("RIGHT", settingsBtn, "LEFT", -2, 0) end
-  pane.debugBtn:ClearAllPoints(); pane.debugBtn:SetPoint("RIGHT", pane.allBtn or settingsBtn, "LEFT", -6, 0)
-  -- the Key: left of Debug, on the collapsed panel only (the expanded view's Key is on its own bar)
-  pane.keyBtn:ClearAllPoints(); pane.keyBtn:SetPoint("RIGHT", pane.debugBtn, "LEFT", -4, 0)
+  -- the Key: left of Expand, on the collapsed panel only (the expanded view's Key is on its own bar)
+  pane.keyBtn:ClearAllPoints(); pane.keyBtn:SetPoint("RIGHT", pane.allBtn or settingsBtn, "LEFT", -6, 0)
   pane.keyBtn:SetShown(host == pane)
 end
 PW.CT.TopHost = function() return topHost or pane end   -- (for tests)
@@ -1230,6 +1339,9 @@ local function buildCover(slot, slotButton)
   -- how big its best upgrade is: 1-3 arrows (2026-12-04: was "+N" points, which meant nothing at a glance)
   c.arrows = PW.W.arrows(c, 13); c.arrows:SetPoint("BOTTOMRIGHT", -1, 1)
   c.slot = slot
+  -- no build-by-build block on the dressed slots (user 2026-12-18: Ring 1 led with the AoE build while on Dungeons,
+  -- and Ring 2 was measured against Ring 1): the slot says where the item is, the panel and table do the comparing
+  c.pwItem = true
   c:RegisterForClicks("AnyUp")
   c:SetScript("OnClick", function(self, button)
     if button == "RightButton" and PW.preview[self.slot] then PW:TryOn(self.slot, nil) return end
@@ -1243,25 +1355,26 @@ local function buildCover(slot, slotButton)
   c:SetScript("OnEnter", function(self)
     self.cmp = GameTooltip.supportsItemComparison
     GameTooltip.supportsItemComparison = false
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    PW.TipOwner(self)
     local p = PW.preview[self.slot]
     local o = PW.ownedShow[self.slot]
     if p then
       pcall(GameTooltip.SetHyperlink, GameTooltip, p.d.link)
-      GameTooltip:AddLine("Trying on (not equipped). Right-click to take it off.", .4, 1, .4, true)
+      PW.W.tipAddOurs(GameTooltip, "Trying on. Right-click to take it off.", .4, 1, .4, true)
     elseif o and o.empty then
       GameTooltip:SetText(SLOT_LABEL[self.slot] or "")
-      GameTooltip:AddLine("Empty for this build: your best weapon for it is a two-hander.", 1, .82, 0, true)
+      GameTooltip:AddLine("Empty: your best weapon is a two-hander.", 1, .82, 0, true)
     elseif o then
       pcall(GameTooltip.SetHyperlink, GameTooltip, o.d.link)
-      -- where it is, in orange: the slot itself has no mark (user 2026-12-05: no icon on it, no gold ring)
-      GameTooltip:AddLine("In your " .. (o.where == "bank" and "bank" or "bags") .. " (not equipped): your best for this build.", 1, .5, .1, true)
-      GameTooltip:AddLine("Upgrades for this slot are compared with it. Equip it to wear it.", .9, .9, .9, true)
+      -- only where it is (user 2026-12-18: it's here because it's your best for the build, so saying so adds nothing)
+      GameTooltip:AddLine(o.where == "bank" and "In your bank" or "In your bags", 1, .5, .1, true)
     else
       if not (GameTooltip.SetInventoryItem and GameTooltip:SetInventoryItem("player", self.slot)) then
         GameTooltip:SetText(SLOT_LABEL[self.slot] or "")
+      else
+        GameTooltip:AddLine("Equipped", .4, 1, .4, true)
       end
-      GameTooltip:AddLine("Click to see upgrades for this slot.", .4, 1, .4, true)
+      GameTooltip:AddLine("Click for upgrades", .7, .7, .7, true)
     end
     GameTooltip:Show()
     hideCompare()
@@ -1528,22 +1641,15 @@ end
 local switching = false
 local placeTab, enforceLooks   -- defined below; setActive re-places the buttons once the stats are laid out
 local function setActive(on)
-  -- show the game's stats view first (as its first sidebar button does), so Equipment Manager's list isn't left there
-  if on and type(PaperDollFrame_SetSidebar) == "function" and G("PaperDollSidebarTab1") then
-    switching = true
-    pcall(PaperDollFrame_SetSidebar, PaperDollSidebarTab1, 1)
-    switching = false
-  end
+  -- (user 2026-12-18: the game's sidebar (Character stats, Titles, Equipment Manager) is left as it is and stays usable
+  -- while Upgrades is open, to switch gear sets without closing Pathway; it used to be put back on the stats view and
+  -- any of its buttons closed Upgrades)
   active = on
   syncSide()
   if tab and tab.sel then tab.sel:SetShown(on and not tab.blizz) end
-  if tab and tab.blizz then
-    setTabLook(tab, on)
-    if on then for i = 1, 6 do local t = G("PaperDollSidebarTab" .. i); if t and t ~= tab then setTabLook(t, false) end end end
-  end
+  if tab and tab.blizz then setTabLook(tab, on) end
   if not pane then return end
   if on then
-    for _, n in ipairs(BLIZZ_PANES) do local p = G(n); if p then p:Hide() end end
     hideBlizzardArrows()
     placePane()
     pane:Show()
@@ -1555,6 +1661,7 @@ local function setActive(on)
       pane:SetScript("OnUpdate", function(self, el)
         local t0 = clock()
         enforceLooks()
+        if next(modeUnlit) or #modeTabs > 0 then syncSide() end   -- (the game re-lighting its Character tab: off again)
         self.since = self.since + (el or 0)
         if self.since >= 0.5 then
           self.since = 0
@@ -1772,13 +1879,11 @@ placeTab = function()
   tab:Hide()
 end
 
--- the selected look: ours while our pane shows, none on the game's buttons. The game redraws its buttons from more
--- places than the one function we hook (the Character button kept its yellow border, 2026-12-04), so this is applied
--- again every frame while our pane is open.
+-- the hidden button's selected look while our pane shows. The game's sidebar buttons keep theirs (user 2026-12-18:
+-- they stay in use beside Upgrades, so the one whose pane shows stays lit)
 enforceLooks = function()
   if not (active and tab and tab.blizz) then return end
   setTabLook(tab, true)
-  for i = 1, 6 do local t = G("PaperDollSidebarTab" .. i); if t and t ~= tab then setTabLook(t, false) end end
 end
 
 local function ensure()
@@ -1813,6 +1918,7 @@ local function ensure()
     -- from Reputation or Skills: back to the Character page first (ToggleCharacter on the page showing would close it)
     local pd = G("PaperDollFrame")
     if pd and not pd:IsVisible() and type(ToggleCharacter) == "function" then pcall(ToggleCharacter, "PaperDollFrame") end
+    hookModeTabs()   -- (the window's tabs may be made after ours)
     local ok, err = pcall(setActive, true)
     if not ok then
       PW:Print("the Upgrades tab hit an error (kept in Pathway's saved data): " .. tostring(err))
@@ -1822,13 +1928,27 @@ local function ensure()
     C_Timer.After(0.2, function() pcall(PW.DescribeTabs, PW) end)
   end
   tab:SetScript("OnClick", openUpgrades)
+  -- the side tab opens Upgrades, and closes it again when it's open (the game's sidebar buttons no longer do)
+  local function toggleUpgrades()
+    if active and pane and pane:IsVisible() then setActive(false); syncSide() else openUpgrades() end
+  end
+  -- one of the window's own tabs clicked while Upgrades is open: Upgrades closes and that tab's page shows, lit
+  closeFromModeTab = function(t)
+    setActive(false)
+    syncSide()
+    if t == modeTabs[1] and t.SetChecked then
+      local pd = G("PaperDollFrame")
+      if pd and pd:IsVisible() then pcall(t.SetChecked, t, true) end
+    end
+  end
+  hookModeTabs()
   -- the Pathway side tab, as on the Professions window (ForeverCore's ProfessionTabs builds those from the client's
   -- LargeSideTabButtonTemplate, the first one under the window's top-right corner)
   local tmpl2
   sideTab, tmpl2 = tryCreate("Button", "PathwayCharacterSideTab", CharacterFrame, { "LargeSideTabButtonTemplate" })
   sideTab.blizz = tmpl2 ~= nil and tbl(sideTab.Icon) ~= nil
   placeSide()
-  local TIP = "Pathway: gear upgrades for your build, slot by slot."
+  local TIP = "Gear upgrades for your build."
   if sideTab.blizz then
     sideTab.Icon:SetTexture(UPGRADES_ICON)
     if sideTab.SetFillToInterior then pcall(sideTab.SetFillToInterior, sideTab, true) end
@@ -1841,7 +1961,7 @@ local function ensure()
     sideTab.sel = sideTab:CreateTexture(nil, "OVERLAY"); sideTab.sel:SetAllPoints(); sideTab.sel:SetColorTexture(1, .82, 0, .25); sideTab.sel:Hide()
     sideTab.hl = sideTab:CreateTexture(nil, "HIGHLIGHT"); sideTab.hl:SetAllPoints(); sideTab.hl:SetColorTexture(1, 1, 1, .15)
     sideTab:SetScript("OnEnter", function(self)
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText("Pathway")
+      PW.TipOwner(self); GameTooltip:SetText("Pathway")
       GameTooltip:AddLine(TIP, .9, .9, .9, true); GameTooltip:Show()
     end)
     sideTab:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1849,12 +1969,12 @@ local function ensure()
   if sideTab.EnableMouse then sideTab:EnableMouse(true) end
   if sideTab.blizz and sideTab.SetCustomOnMouseUpHandler then
     sideTab:SetCustomOnMouseUpHandler(function(_, mouseButton, upInside)
-      if mouseButton == "LeftButton" and upInside then openUpgrades() else syncSide() end
+      if mouseButton == "LeftButton" and upInside then toggleUpgrades() else syncSide() end
     end)
   else
-    sideTab:SetScript("OnClick", openUpgrades)
+    sideTab:SetScript("OnClick", toggleUpgrades)
   end
-  sideTab:Show()
+  sideTab:SetShown(PW.UpgradesOn())
   syncSide()
   -- Reputation, Skills or PvP in front: the tab isn't lit; back on the Character page it is again if Upgrades is open.
   -- Our panel and the expanded view belong to the Character page: they go with it and come back with it (user
@@ -1872,8 +1992,8 @@ local function ensure()
     end)
   end
   tab:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText("Upgrades")
-    GameTooltip:AddLine("Pathway: Auction House upgrades for your build, slot by slot.", .9, .9, .9, true)
+    PW.TipOwner(self); GameTooltip:SetText("Upgrades")
+    GameTooltip:AddLine("Gear upgrades for your build.", .9, .9, .9, true)
     GameTooltip:AddLine(PW.W.TIER_HELP, .6, .6, .6, true); GameTooltip:Show()
   end)
   tab:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1890,14 +2010,16 @@ local function ensure()
     local t = G("PaperDollSidebarTab" .. i)
     if t and t.HookScript then
       t:HookScript("OnClick", function(self)
-        if active then return end
         for j = 1, 6 do local o = G("PaperDollSidebarTab" .. j); if o then setTabLook(o, o == self) end end
       end)
     end
   end
-  -- a Blizzard sidebar button switches back to their pane
+  -- a Blizzard sidebar button shows its pane; Upgrades stays open under the window (user 2026-12-18). Back on the
+  -- stats, the try-on changes are drawn on them again
   if type(PaperDollFrame_SetSidebar) == "function" and hooksecurefunc then
-    hooksecurefunc("PaperDollFrame_SetSidebar", function() if active and not switching then setActive(false) end end)
+    hooksecurefunc("PaperDollFrame_SetSidebar", function(_, index)
+      if active and not switching and index == 1 then C_Timer.After(0, function() refreshDelta(); decorateStats() end) end
+    end)
   end
   -- keep our pane on top when the window reopens on it
   if CharacterFrame.HookScript then
@@ -1967,9 +2089,8 @@ stripButton = function(i)
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
     GameTooltip:SetText(SLOT_LABEL[e.slot] .. ": " .. e.n .. (e.n == 1 and " upgrade" or " upgrades"))
     GameTooltip:AddLine("Best: " .. e.gain .. "  " .. qualityHex(e.best.d.q) .. e.best.d.name .. "|r", 1, 1, 1, true)
-    GameTooltip:AddLine("Makes your gear about " .. (e.best.pct or 0) .. "% better.", .9, .9, .9, true)
-    if self.glow:IsShown() then GameTooltip:AddLine("A big upgrade you can get now.", .25, 1, .25, true) end
-    GameTooltip:AddLine("Click to see them.", .7, .7, .7, true)
+    GameTooltip:AddLine("About " .. (e.best.pct or 0) .. "% better gear", .9, .9, .9, true)
+    if self.glow:IsShown() then GameTooltip:AddLine("A big upgrade you can get now", .25, 1, .25, true) end
     GameTooltip:Show()
   end)
   b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -2175,9 +2296,18 @@ local function paintTab()
   elseif not set then
     message, body = "Working out upgrades...", ""
   end
+  -- your talents moved outside the gear focus: the question takes both views over
+  -- (expanded: only the view beside the window asks; the panel under it shows what it shows when expanded, user
+  -- 2026-12-18: the same question in both was duplicative)
+  local focusQ = message == nil and PW:FocusQuestion() or nil
+  local expandedNow = PW.UpgradeTable ~= nil and PW.UpgradeTable.Showing()
+  local tableMessage = focusQ and PW.FocusWords(focusQ).head or message
+  if focusQ and not expandedNow then message = tableMessage end
+  pane.focus:Paint(not expandedNow and focusQ or nil)
   empty.head:SetText(message or ""); empty.body:SetText(body or ""); empty.btn:SetShown(withButton == true)
-  empty:SetShown(message ~= nil)
-  title:SetShown(message == nil); now:SetShown(message == nil); note:SetShown(message == nil)
+  empty:SetShown(message ~= nil and not focusQ)
+  title:SetShown(message == nil); now:SetShown(message == nil)
+  note:SetShown(message == nil)
   -- which slots have an upgrade, and the best one for each (affordable now first): its gain on the slot itself and
   -- its row on the Best page
   local firstUp, withUps = nil, {}
@@ -2227,7 +2357,7 @@ local function paintTab()
   if resetBtn then resetBtn:SetShown(tryCount > 0 and not hasPreview) end
   if pane.listAll then pane.listAll:SetShown(tryCount > 0 and not hasPreview) end
   layoutBuildButtons(math.max(#sets, 1))   -- again, now the right-hand buttons are settled
-  if PW.UpgradeTable then PW.UpgradeTable.Paint(res, set, message) end
+  if PW.UpgradeTable then PW.UpgradeTable.Paint(res, set, tableMessage, focusQ) end
   -- (a build without the table ignores it; no room beside the Character window: as collapsed until there is)
   local expanded = PW.UpgradeTable ~= nil and PW.UpgradeTable.Showing()
   if pane.allBtn then
@@ -2362,12 +2492,8 @@ local function paintTab()
       else
         note:SetText("Nothing you can get and afford right now. Click a row for more.")
       end
-      -- a ForeverDB vendor or drop on the page: its credit (its terms; review 2026-12-11)
-      if tryCount == 0 then
-        local fdb = false
-        for _, e in ipairs(withUps) do if e.best and e.best.src and e.best.src.fdb then fdb = true end end
-        if fdb then note:SetText(note:GetText() .. "\n" .. GREY .. PW.W.FDB_CREDIT .. "|r") end
-      end
+      -- ForeverDB's credit, always, once for the panel (its terms; user 2026-12-18: not on every tooltip)
+      note:SetText(note:GetText() .. "\n" .. GREY .. PW.W.FDB_CREDIT .. "|r")
       return
     end
   end
@@ -2415,13 +2541,12 @@ local function paintTab()
   end
   if tryCount > 0 then
     -- how many and what they cost; no stat list (user 2026-12-07: the stats pane and tooltips show it enough)
-    note:SetText(tryNote(tryCount, tryCost))
+    note:SetText(tryNote(tryCount, tryCost) .. "\n" .. GREY .. PW.W.FDB_CREDIT .. "|r")
   else
     local w = PW.World.Sources()
     local where = (w.vendor and w.quest and "on the Auction House, from vendors or quests") or (w.vendor and "on the Auction House or from vendors")
       or (w.quest and "on the Auction House or from quests") or "on the Auction House"
-    note:SetText(#ups == 0 and ("Nothing better for this slot " .. where .. " right now.")
-      or (fdbShown and (GREY .. PW.W.FDB_CREDIT .. "|r") or ""))
+    note:SetText((#ups == 0 and ("Nothing better for this slot " .. where .. " right now.\n") or "") .. GREY .. PW.W.FDB_CREDIT .. "|r")
   end
 end
 -- an error while drawing the panel is kept (PathwayDB.paintError, read on the PC after a /reload) and said once in chat
@@ -2439,8 +2564,26 @@ function PW:PaintCharacterTab()
 end
 PW:OnChange(function() if active then PW:PaintCharacterTab() end end)
 
+-- Upgrades turned on or off (Pathway settings): the side tab shown or hidden, the panel and expanded view closed
+PW:OnHalves(function()
+  if not built then return end
+  local on = PW.UpgradesOn()
+  if sideTab then sideTab:SetShown(on) end
+  if not on and active then
+    setActive(false)
+    local tf = PW.UpgradeTable and PW.UpgradeTable.Frame()
+    if tf and tf.Hide then tf:Hide() end
+  end
+  if on then PW.stale = true; PW:Recompute() end
+end)
+
 -- /pw: the Character window, on the Upgrades tab
 function PW:OpenCharacterTab()
+  if not PW.UpgradesOn() then
+    PW:Print("Upgrades are turned off. Turn them on in Pathway's settings (/pw settings).")
+    if PW.Options then PW.Options.Open("main") end
+    return
+  end
   if not ensure() then PW:Toggle(1) return end
   if not CharacterFrame:IsShown() then
     if type(ToggleCharacter) == "function" then pcall(ToggleCharacter, "PaperDollFrame") else CharacterFrame:Show() end

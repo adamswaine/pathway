@@ -181,7 +181,7 @@ local function makeCell(parent)
   c.act:SetScript("OnClick", function() cellAction(c) end)
   c.act:SetScript("OnEnter", function(self)
     if not c.u then return end
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText(actionWords(c.u))
+    PW.TipOwner(self); GameTooltip:SetText(actionWords(c.u))
     -- (user 2026-12-11: short: what it does and where; the item's tooltip has the rest)
     if c.u.src then
       local title = PW.World.Describe(c.u.src, PW.Pins.Has(c.u.key))
@@ -307,9 +307,9 @@ local function build()
     row.labelBtn:SetScript("OnEnter", function(self)
       if not row.group then return end
       -- (user 2026-12-11: short)
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      PW.TipOwner(self)
       GameTooltip:SetText(row.label:GetText() or "")
-      GameTooltip:AddLine(PW.tableSel == row.group and "Click to see every slot." or "Click for all its options.", .9, .9, .9, true)
+      GameTooltip:AddLine(PW.tableSel == row.group and "Click for every slot" or "Click for all its options", .9, .9, .9, true)
       GameTooltip:Show()
     end)
     row.labelBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -358,6 +358,8 @@ local function build()
   frame.bestBtn:SetPoint("RIGHT", frame.key, "LEFT", -12, 0)
   frame.intro = text(frame, "GameFontHighlightSmall"); frame.intro:SetPoint("LEFT", frame.showAll, "RIGHT", 12, 0)
   frame.intro:SetPoint("RIGHT", frame.bestBtn, "LEFT", -96, 0)
+  -- the gear focus question takes the view over (user 2026-12-18), under the bar
+  frame.focus = PW.FocusPanel(frame)
   -- the foot: ForeverDB's credit, when its data shows
   frame.note = text(frame, "GameFontDisableSmall"); frame.note:SetPoint("BOTTOMLEFT", LEFT + 4, 10); frame.note:SetPoint("RIGHT", -14, 0)
   frame:HookScript("OnShow", function() T.SetLayer(true) end)
@@ -499,7 +501,7 @@ local function savedRows(set, cols)
   return out
 end
 
-function T.Paint(res, set, message)
+function T.Paint(res, set, message, focusQ)
   fitScale = fitFor()   -- (collapsed too: the Expand button is greyed without room)
   if not open() or not fitScale then if frame then frame:Hide() end return end
   if not frame then build() end
@@ -655,13 +657,26 @@ function T.Paint(res, set, message)
   -- the bar's line (user 2026-12-09: a short intro to the view, in place of the hint at the foot)
   local slotName = selRow and ((selRow.group == "ranged" and res and res.rangedName) or PW.SLOT_NAMES[selRow.group])
   frame.showAll:SetEnabled(selRow ~= nil and not savedMode)
+  -- the gear focus question: in place of the heads and rows
+  if frame.focus:Paint(focusQ) then
+    frame.focus:ClearAllPoints()
+    frame.focus:SetPoint("TOPLEFT", LEFT, -(BAR_Y + 40)); frame.focus:SetPoint("RIGHT", frame, "RIGHT", -LEFT, 0)
+    frame.focus:SetHeight(200)
+    heads.slot:Hide(); heads.worn:Hide()
+    for i = 1, #COLS do heads[i]:Hide(); frame.colBox[i]:Hide() end
+    if frame:GetHeight() < BAR_Y + 40 + 200 + FOOT then frame:SetHeight(BAR_Y + 40 + 200 + FOOT) end
+  else
+    heads.slot:Show(); heads.worn:Show()
+  end
+  frame.intro:SetShown(not focusQ)
   frame.intro:SetText(message
     or (savedMode and (n == 0 and "Nothing saved yet: click the star on an upgrade to keep it here."
       or "What you've saved, by slot and where it comes from. Click one to try it on; its star takes it off the list."))
     or (n == 0 and "Nothing to show yet.")
     or (selRow and ("Every " .. tostring(slotName):lower() .. " upgrade, by where it comes from. Click one to try it on.")
     or "Each slot's best upgrade from every source. Click a slot for more, an item to try it on."))
-  frame.note:SetText(fdb and W.FDB_CREDIT or "")
+  -- ForeverDB's credit, always, once for the whole view (user 2026-12-18: not on every tooltip)
+  frame.note:SetText(W.FDB_CREDIT)
 end
 
 -- open or close (on: true / false / nil to flip); remembered between sessions
@@ -872,7 +887,7 @@ local function buildPanel(pane)
   panel.removeAll:SetPoint("TOPRIGHT", 0, 3)
   panel.removeAll:SetScript("OnClick", function() PW.ClearTryOn() end)
   panel.removeAll:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText("Take off everything you're trying on")
+    PW.TipOwner(self); GameTooltip:SetText("Take off everything you're trying on")
     GameTooltip:Show()
   end)
   panel.removeAll:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -967,7 +982,7 @@ local function groupLine(g, i)
   l.minus:SetHighlightTexture("Interface\\Buttons\\UI-PlusButton-Hilight", "ADD")
   l.minus:SetScript("OnClick", function() if l.slot then PW:TryOn(l.slot, nil) end end)
   l.minus:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText("Remove Item"); GameTooltip:Show()
+    PW.TipOwner(self); GameTooltip:SetText("Remove Item"); GameTooltip:Show()
   end)
   l.minus:SetScript("OnLeave", function() GameTooltip:Hide() end)
   l.icon = l:CreateTexture(nil, "ARTWORK"); l.icon:SetSize(LINE_H - 2, LINE_H - 2); l.icon:SetPoint("LEFT", 19, 0)

@@ -19,6 +19,8 @@ local MAX_SETTLE = 120     -- give up waiting for item info after this long (202
 local SLOW_AFTER, SLOW_MIN, SLOW_FRAC = 20, 50, 0.01
 
 local atAH, job = false, nil
+local asking = false   -- true while Pathway itself asks for the full list (the hook below then knows it is ours)
+local follow           -- (defined further down)
 -- Pathway's own time, to the microsecond, for the scan's step timings (spec/PERF-pw.md)
 local clock = debugprofilestop or function() return GetTime() * 1000 end
 -- a step's timings: wall seconds, frames, Pathway's own ms in all and in its worst frame
@@ -466,14 +468,54 @@ end
 
 -- any full scan that answered (ours or another addon's) starts the game's ~15 minute wait
 local THROTTLE = 15 * 60
--- a list that comes with no scan waiting (it came after Pathway gave up, or another addon asked for it) is read too:
--- the game won't send another for 15 minutes (user 2026-12-05: "last full scan 2 min ago", prices 8 hours old)
-local function readLateList()
-  job = { listLogged = true, state = "Waiting for the Auction House...", phase = "wait", progress = 0, started = GetTime() }
+local function nextAllowed()
+  local last = PathwayDB and PathwayDB.lastFullScan
+  if last and time() - last < THROTTLE then return last + THROTTLE, math.floor((time() - last) / 60) end
+end
+-- a list that comes with no scan waiting (it came after Pathway gave up, or another addon asked for it unseen) is
+-- read too: the game won't send another for 15 minutes (user 2026-12-05: "last full scan 2 min ago", prices 8 hours
+-- old). Followed like our own scan, read as it streams and only finished once it stops growing (it used to be read at
+-- its first event, ~1,000 of ~400,000 listings in).
+-- `complete`: the list has been here a while (Scan pressed inside the 15 minutes): read it at once
+local function readLateList(complete)
+  job = { listLogged = true, listSaid = true, state = "Waiting for the Auction House...", phase = "wait", progress = 0, started = GetTime() }
   scanLog("reading a list no scan was waiting for", { rows = call(C_AuctionHouse.GetNumReplicateItems) })
   PW:Print("The Auction House sent its full list: reading it. Stay at the Auction House until it says Scan done.")
-  firstPass()
+  if complete then firstPass() return end
+  PW:Changed()
+  follow(job, 0)
 end
+-- another addon's full scan (Auctionator, CraftProfit, Crafter's Journal...): the game sends one list for everyone
+-- and won't send another for 15 minutes, so Pathway reads it too (user 2026-12-17), seen when it's asked for, as
+-- Crafter's Journal does. Seen at the request, not the list's event: Crafter's Journal mutes that event for other
+-- addons while its own scan comes in.
+local function callerAddon()
+  local stack = debugstack and debugstack(3) or ""
+  for name in stack:gmatch("[Ii]nterface[/\\][Aa]dd[Oo]ns[/\\]([^/\\]+)[/\\]") do
+    if name ~= "Pathway" and not name:find("^Blizzard_") then return name end
+  end
+end
+local function otherAsked()
+  if asking or job or not atAH then return end
+  -- inside the 15 minutes the game won't answer it either
+  if nextAllowed() then return end
+  local by = callerAddon()
+  if PathwayDB then PathwayDB.lastFullScan = time() end
+  job = { foreign = by or "another addon", state = "Waiting for the Auction House...", phase = "wait", progress = 0, started = GetTime() }
+  scanLog("another addon asked for the full list", { by = by })
+  PW:Print((by or "Another addon") .. " asked the Auction House for its full list: Pathway reads it too. Stay at the Auction House until it says Scan done.")
+  PW:Changed()
+  follow(job, call(C_AuctionHouse.GetNumReplicateItems) or 0)
+end
+local hookedReplicate
+local function hookReplicate()
+  local AH = C_AuctionHouse
+  if hookedReplicate or not (hooksecurefunc and AH and type(AH.ReplicateItems) == "function") then return end
+  hookedReplicate = true
+  hooksecurefunc(AH, "ReplicateItems", function() otherAsked() end)
+end
+hookReplicate()
+PW:On("AUCTION_HOUSE_SHOW", hookReplicate)
 PW:On("REPLICATE_ITEM_LIST_UPDATE", function()
   -- the event comes again and again while details load: logged once a scan (it pushed the rest out of the log)
   -- (once per scan; and not after it's saved: the repeats then pushed the whole scan out of the log, 2026-12-06)
@@ -494,10 +536,6 @@ PW:On("REPLICATE_ITEM_LIST_UPDATE", function()
   -- (not a list already read: the event keeps coming while item details load, and after the scan is saved)
   elseif not job and atAH and not (listReadAt and time() - listReadAt < THROTTLE) then readLateList() end
 end)
-local function nextAllowed()
-  local last = PathwayDB and PathwayDB.lastFullScan
-  if last and time() - last < THROTTLE then return last + THROTTLE, math.floor((time() - last) / 60) end
-end
 
 -- the Auction House's request queue: logged while a scan waits for its list (a request queued or dropped behind
 -- other addons' searches would show here)
@@ -518,33 +556,10 @@ function PW:ScanWait()
   return at
 end
 
-function PW:StartScan()
-  if job then PW:Print("A scan is already running.") return end
-  if not atAH then PW:Print("Open the Auction House first, then scan.") return end
+-- waits for the full list, reading it as it streams in, then reads it: our own scan and one another addon asked for.
+-- `before`: listings already there when the scan was asked (a list left from an earlier scan isn't read as new)
+follow = function(me, before)
   local AH = C_AuctionHouse
-  if not (AH and type(AH.ReplicateItems) == "function") then PW:Print("This client has no full Auction House scan.") return end
-  -- inside the game's 15-minute wait (saved, so it holds after a /reload, as Auctionator does; user 2026-12-05): not
-  -- asked, the game wouldn't answer; a list it sent that Pathway hasn't read yet is read instead
-  local at = nextAllowed()
-  if at then
-    if (call(AH.GetNumReplicateItems) or 0) > 0 and not (listReadAt and time() - listReadAt < THROTTLE) then
-      readLateList()
-      return
-    end
-    local left = math.max(1, math.ceil((at - time()) / 60))
-    scanLog("refused: inside the 15 minutes", { nextAt = at })
-    PW:Print(("The game allows a full scan about every 15 minutes: the next one at %s (in %d min)."):format(date("%H:%M", at), left))
-    return
-  end
-  job = { state = "Waiting for the Auction House...", phase = "wait", progress = 0, started = GetTime() }
-  if PathwayDB then PathwayDB.lastFullScan = time() end   -- counted from asking, as Auctionator does
-  local ok, err = pcall(AH.ReplicateItems)
-  scanLog("asked", { ok = ok, err = (not ok) and tostring(err) or nil, rowsBefore = call(AH.GetNumReplicateItems) })
-  if not ok then job = nil; PathwayDB.lastFullScan = nil; PW:Print("Scan failed: " .. tostring(err)) return end
-  PW:Print("Scanning the Auction House: about half a minute, then up to two minutes loading gear details. Stay at the Auction House until it says Scan done.")
-  PW:Changed()
-  local me = job
-  local before = call(AH.GetNumReplicateItems) or 0
   me.out, me.readUpTo = newOut(), 0
   me.out.rec = { t0 = me.started, curve = {}, items = {} }
   if PathwayDB and PathwayDB.scanFull then   -- (one scan only)
@@ -585,6 +600,7 @@ function PW:StartScan()
     if me.grewAt and GetTime() - me.grewAt < 10 then C_Timer.After(15, giveUp) return end
     scanLog("gave up waiting", { rows = me.received })
     job = nil
+    if me.foreign then PW:Changed() return end   -- (its own addon says what happened)
     local at = nextAllowed()
     PW:Print("The Auction House hasn't answered yet. If its list still comes while you're here, Pathway reads it then. "
       .. (at and ("Otherwise try again at " .. date("%H:%M", at) .. " (the game allows a full scan about every 15 minutes).")
@@ -594,6 +610,35 @@ function PW:StartScan()
   C_Timer.After(WAIT_LIST, giveUp)
 end
 
+function PW:StartScan()
+  if job then PW:Print("A scan is already running.") return end
+  if not atAH then PW:Print("Open the Auction House first, then scan.") return end
+  local AH = C_AuctionHouse
+  if not (AH and type(AH.ReplicateItems) == "function") then PW:Print("This client has no full Auction House scan.") return end
+  -- inside the game's 15-minute wait (saved, so it holds after a /reload, as Auctionator does; user 2026-12-05): not
+  -- asked, the game wouldn't answer; a list it sent that Pathway hasn't read yet is read instead
+  local at = nextAllowed()
+  if at then
+    if (call(AH.GetNumReplicateItems) or 0) > 0 and not (listReadAt and time() - listReadAt < THROTTLE) then
+      readLateList(true)
+      return
+    end
+    local left = math.max(1, math.ceil((at - time()) / 60))
+    scanLog("refused: inside the 15 minutes", { nextAt = at })
+    PW:Print(("The game allows a full scan about every 15 minutes: the next one at %s (in %d min)."):format(date("%H:%M", at), left))
+    return
+  end
+  job = { state = "Waiting for the Auction House...", phase = "wait", progress = 0, started = GetTime() }
+  if PathwayDB then PathwayDB.lastFullScan = time() end   -- counted from asking, as Auctionator does
+  asking = true
+  local ok, err = pcall(AH.ReplicateItems)
+  asking = false
+  scanLog("asked", { ok = ok, err = (not ok) and tostring(err) or nil, rowsBefore = call(AH.GetNumReplicateItems) })
+  if not ok then job = nil; PathwayDB.lastFullScan = nil; PW:Print("Scan failed: " .. tostring(err)) return end
+  PW:Print("Scanning the Auction House: about half a minute, then up to two minutes loading gear details. Stay at the Auction House until it says Scan done.")
+  PW:Changed()
+  follow(job, call(AH.GetNumReplicateItems) or 0)
+end
 ---------------------------------------------------------------------------
 -- /pw browse: a probe of the search-style scan CraftProfit and Auctionator use by default (user 2026-12-05: the
 -- full list took 90-110 s to come; theirs start at once). One empty search, paged to the end: one row per item (and

@@ -675,6 +675,7 @@ end
 
 -- force: work it out even if nothing changed (retries for items the game hadn't loaded)
 function PW:Recompute(force)
+  if not PW.UpgradesOn() then return end   -- (Upgrades turned off: no gear search)
   if running then again = true return end
   if PW.stale then force, PW.stale = true, nil end
   local className, class = call(UnitClass, "player")
@@ -1138,6 +1139,38 @@ local function tipResult(class)
   local cd = PW.CharData and PW:CharData()
   if cd and good(cd.upgrades) then return cd.upgrades end
 end
+local equippedScore
+-- what you're wearing in a row's slot(s), scored for a build: (score, name), or nil when an item there isn't loaded.
+-- Rings and trinkets: the weaker of the two. Weapons: the main hand, with the off hand unless it's a two-hander.
+local function wornScore(slot, w)
+  local link = call(GetInventoryItemLink, "player", slot)
+  if not link then return 0, nil, nil end
+  local k = PW.keyOf and PW.keyOf(link)
+  local d = k and PW.ItemDetails(k, link)
+  if not d then return nil end
+  return score(d.stats or {}, w, d.group), d.name, d.group
+end
+equippedScore = function(rowG, w)
+  if rowG == "weapons" then
+    local mh, name, g = wornScore(16, w)
+    if not mh then return nil end
+    if g ~= "twohand" then
+      local oh = wornScore(17, w)
+      if not oh then return nil end
+      mh = mh + oh
+    end
+    return mh, name
+  end
+  local slots = GROUP_SLOTS[rowG]
+  if not slots then return nil end
+  local low, lowName
+  for _, sl in ipairs(slots) do
+    local sc, nm = wornScore(sl, w)
+    if not sc then return nil end
+    if low == nil or sc < low then low, lowName = sc, nm end
+  end
+  return low, lowName
+end
 function PW.TipEval(link)
   local _, class = call(UnitClass, "player")
   local res = tipResult(class)
@@ -1167,12 +1200,23 @@ function PW.TipEval(link)
       if rowG == "weapons" and d.group ~= "twohand" then mine = mine + (st.oh or 0) end
       -- the row it would go in: for rings and trinkets, the weaker of your two
       local cur, vs, vsWhere, found = nil, nil, nil, false
+      local own   -- (a ring or trinket that is itself one of the pair: its own row, not the other one's; user 2026-12-18:
+                  -- Ring 2 was measured against Ring 1)
       for _, row in ipairs(st.rows or {}) do
         if row.group == rowG or row.group == rowG .. "1" or row.group == rowG .. "2" then
           found = true
           local sc = row.score or 0
+          if row.worn and row.worn.name == d.name then own = row end
           if cur == nil or sc < cur then cur, vs, vsWhere = sc, row.worn and row.worn.name, row.where end
         end
+      end
+      if own then cur, vs, vsWhere = own.score or 0, own.worn.name, own.where end
+      -- an item you own that is your best for the build but isn't worn (in your bags or bank) is measured against what
+      -- you're wearing, not against itself (user 2026-12-18 screenshot: a quest wand, an upgrade for AoE when it was a
+      -- reward, read "Your best item for this build (in your bags)" once in the bags, with no bar or %)
+      if found and vs ~= nil and vs == d.name and vsWhere ~= "worn" then
+        local eq, eqName = equippedScore(rowG, w)
+        if eq then cur, vs, vsWhere = eq, eqName, "worn" end
       end
       if found then
         cur = cur or 0
@@ -1198,28 +1242,33 @@ function PW.TipLines(link)
       "|cff999999open Upgrades once to compare|r" } }
   end
   if not list then return nil end
-  -- the Upgrades rows' own block for each build it's better for (user 2026-12-13 screenshot: "Pathway  Arcane ·
-  -- Dungeons", "Small upgrade  +1.8% gear", the bar and "+40% over ..."), best first; a grey line for each build
-  -- it isn't, under them
+  -- one heading, then a row per build, each the same: the build on the left, what it is for that build on the right
+  -- (user 2026-12-17 screenshot: the build an upgrade was for sat grey on the heading's right, while the build it wasn't
+  -- for had its own row, so "+1.8%" didn't read as AoE's). Upgrades first, best first, each with its bar and what it's
+  -- compared with under it; then a grey row for each build it isn't.
   table.sort(list, function(a, b) return a.gain > b.gain end)
-  local lines, worse = {}, {}
+  local W = PW.W
+  local lines = { { "|TInterface\\AddOns\\Pathway\\Media\\Pathway:14:14|t |cffffd100Pathway|r", "" } }
+  local worse = {}
   for _, e in ipairs(list) do
     if e.gain > 0.5 and not e.same then
       local u = { pct = e.pct, over = e.over, gain = e.gain }
-      local extra = (not e.ok and why) and { { "|cffff4040" .. why:gsub("^%l", string.upper) .. "|r", "" } } or nil
-      for _, l in ipairs(PW.W.tierLines(u, { title = e.title }, e.vs and { name = e.vs } or nil, e.vsWhere, e.ok, extra)) do
-        lines[#lines + 1] = l
-      end
+      local col, r, g, b = "|cff40ff40", 64, 255, 64
+      if not e.ok then col, r, g, b = "|cffffd100", 255, 209, 0 end
+      lines[#lines + 1] = { "|cffffffff" .. e.title .. "|r", col .. W.tier(u).label .. "  +" .. (e.pct or 0) .. "% gear|r" }
+      if not e.ok and why then lines[#lines + 1] = "|cffff4040" .. why:gsub("^%l", string.upper) .. "|r" end
+      local what = e.vs and ((e.over and ("+" .. e.over .. "% over ") or "over ") .. e.vs
+        .. ((e.vsWhere == "bank" and " (bank)") or (e.vsWhere == "bags" and " (bags)") or "")) or "fills an empty slot"
+      lines[#lines + 1] = W.tooltipBar((e.pct or 0) / 10, r, g, b) .. "  |cffe6e6e6" .. what .. "|r"
     else
       worse[#worse + 1] = e
     end
   end
-  if #lines == 0 then
-    lines[1] = { "|TInterface\\AddOns\\Pathway\\Media\\Pathway:14:14|t |cffffd100Pathway|r", "" }
-  end
   for _, e in ipairs(worse) do
-    lines[#lines + 1] = { "|cff999999" .. e.title .. "|r", "|cff999999" .. (e.same and "what you have"
-      or ("not an upgrade over " .. (e.vs or "yours"))) .. "|r" }
+    -- (user 2026-12-17: "what you have" and "not an upgrade over <item>" were unclear)
+    local where = (e.vsWhere == "bags" and "in your bags") or (e.vsWhere == "bank" and "in your bank") or "equipped"
+    lines[#lines + 1] = { "|cff999999" .. e.title .. "|r", "|cff999999" .. (e.same
+      and ("Your best item for this build (" .. where .. ")") or "Not an upgrade for this build") .. "|r" }
   end
   return lines
 end
@@ -1227,6 +1276,7 @@ end
 -- added to the game's item tooltips (not on Pathway's own rows: they already show their block)
 local function addTo(tt, data)
   if not (tt and tt.GetItem) or (PathwayDB and PathwayDB.itemTips == false) then return end
+  if not PW.UpgradesOn() then PW.lastTipWhy = "Upgrades are turned off" return end
   local owner = tt.GetOwner and tt:GetOwner()
   if owner and (owner.tierLines or owner.pwItem) then return end
   local ok, _, link = pcall(tt.GetItem, tt)
@@ -1240,10 +1290,17 @@ local function addTo(tt, data)
   if not (ok and link) then PW.lastTipWhy = "no link from the tooltip"; return end
   local lines = PW.TipLines(link)
   if not lines then return end
+  -- (a short blank line first, so the block's edge clears the line above: user 2026-12-15)
+  tt:AddLine(PW.W.TIP_SPACER)
   local first = (tt.NumLines and tt:NumLines() or 0) + 1
-  for _, l in ipairs(lines) do tt:AddDoubleLine(l[1], l[2], 1, 1, 1, 1, 1, 1) end
+  -- (pairs as left/right; a plain string is one line: the bar line was a string and was dropped, 2026-12-17)
+  for _, l in ipairs(lines) do
+    if type(l) == "table" then tt:AddDoubleLine(l[1], l[2], 1, 1, 1, 1, 1, 1) else tt:AddLine(l, 1, 1, 1) end
+  end
   local last = (tt.NumLines and tt:NumLines() or 0)
-  if PW.W and PW.W.tooltipBlock and last >= first then PW.W.tooltipBlock(tt, first, last) end
+  -- and one under them, so whatever comes next (ours or another addon's) clears the block's edge (user 2026-12-17)
+  tt:AddLine(PW.W.TIP_SPACER)
+  if PW.W and PW.W.tooltipBlock and last >= first then PW.W.tooltipBlock(tt, first, last, true, true) end
   tt:Show()
 end
 PW.TipAddTo = addTo   -- (for tests)

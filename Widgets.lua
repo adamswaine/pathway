@@ -320,8 +320,146 @@ end
 -- a coloured block behind our lines in a tooltip (user 2026-12-07: item tooltips are see-through, our section didn't
 -- stand out): a dark blue fill with a gold edge, from line first to line last. On the tooltip itself at ARTWORK -8, so
 -- above its backdrop and below its text; hidden when the tooltip clears or hides.
+-- It follows our lines, not their numbers (user 2026-12-14 screenshot: ItemTree keeps its hint the tooltip's last
+-- line by moving the text of the lines under it up one, after we've drawn, so the block sat over RestedXP's lines
+-- below ours): a child frame checks each frame that our first line still holds our text, and if not finds it again
+-- (first and last line's text, same distance apart) and moves the block there, or hides it when our lines are gone.
 local blocks = {}
-function W.tooltipBlock(tt, first, last)
+local function lineText(name, side, n)
+  local fs = _G[name .. side .. n]
+  -- ("" and nil alike: ItemTree writes an empty right half as "" when it moves lines, the game's own may read nil)
+  return fs and fs.GetText and fs:GetText() or ""
+end
+local function placeBlock(b, top, bottom, tt)
+  local f = b.fill
+  f:ClearAllPoints()
+  f:SetPoint("TOPLEFT", top, "TOPLEFT", -5, 5)
+  f:SetPoint("RIGHT", tt, "RIGHT", -5, 0)
+  -- with our short blank line under ours (b.spacerBelow) the edge sits in its gap; without one, 2 px under the last
+  -- line, as the game leaves only ~2 px between lines (5 cut through the line under ours, user 2026-12-17)
+  f:SetPoint("BOTTOM", bottom, "BOTTOM", 0, b.spacerBelow and -4 or -2)
+end
+local function ours(b, name, at)
+  return lineText(name, "TextLeft", at) == b.firstL and lineText(name, "TextRight", at) == b.firstR
+    and lineText(name, "TextLeft", at + b.span) == b.lastL
+end
+-- ItemTree's "... for the full tree" hint, in its own language (its locale table, so any client language), as patterns
+local hintPats
+local function itemTreeHints()
+  if hintPats ~= nil then return hintPats or nil end
+  local it = rawget(_G, "ItemTree")
+  local L = type(it) == "table" and type(it.L) == "table" and it.L
+  if not L then return nil end   -- (not loaded yet, or not installed: asked again next time)
+  hintPats = {}
+  for _, k in ipairs({ "%s or %s for the full tree", "%s for the full tree", "Press %s for the full tree",
+      "Click for the full tree", "Set a gamepad key for the full tree in Settings" }) do
+    local s = rawget(L, k) or k
+    if type(s) == "string" and s ~= "" then
+      hintPats[#hintPats + 1] = s:gsub("[%^%$%(%)%.%[%]%*%+%-%?%%]", "%%%0"):gsub("%%%%s", ".-")
+    end
+  end
+  return hintPats
+end
+local function isHint(text)
+  local pats = text ~= "" and itemTreeHints()
+  if not pats then return false end
+  for _, p in ipairs(pats) do if text:find(p) then return true end end
+  return false
+end
+W.tooltipIsItemTreeHint = isHint   -- (for tests)
+local function readHalf(fs)
+  if not fs then return nil end
+  local r, g, bl, a
+  if fs.GetTextColor then r, g, bl, a = fs:GetTextColor() end
+  return { text = fs.GetText and fs:GetText() or "", r = r, g = g, b = bl, a = a, shown = fs.IsShown and fs:IsShown() }
+end
+local function writeHalf(fs, h)
+  if not (fs and h) then return end
+  fs:SetText(h.text or "")
+  if h.r and fs.SetTextColor then fs:SetTextColor(h.r, h.g, h.b, h.a or 1) end
+  if h.shown and h.text ~= "" then fs:Show() else fs:Hide() end
+end
+-- below ItemTree (user 2026-12-15 screenshot: ItemTree's verdict, us, then its hint read as one section split by
+-- ours): when its hint is under our lines, our lines go under the hint instead, by moving the text as ItemTree does.
+-- ItemTree moves its hint at most twice, and stops for that tooltip once its line holds other text, so this sticks.
+-- a short blank line above our lines (user 2026-12-15: the block's edge cut through the line above, the game leaves
+-- only ~2 px between lines): its own small font, given back to the game's when the line moves or the tooltip clears,
+-- as the tooltip's lines are reused for every item
+W.TIP_SPACER = " "
+local spacerFont
+-- our short blank lines: the one above ours (b.spacer) and the one under them (b.spacerBelow, user 2026-12-17: lines
+-- under our block, ours or another addon's, were cut by its edge). Lines no longer ours get the game's font back.
+local function applySpacers(b, name, off)
+  local want = {}
+  if not off then
+    if b.spacer then want[b.at - 1] = true end
+    if b.spacerBelow then want[b.at + b.span + 1] = true end
+  end
+  local normal = rawget(_G, "GameTooltipText")
+  for idx in pairs(b.spIdxs or {}) do
+    local fs = not want[idx] and _G[name .. "TextLeft" .. idx]
+    if fs and fs.SetFontObject and normal then fs:SetFontObject(normal) end
+  end
+  if not spacerFont and next(want) and CreateFont then
+    spacerFont = CreateFont("PathwayTipSpacerFont")
+    if spacerFont and spacerFont.SetFont then spacerFont:SetFont(rawget(_G, "STANDARD_TEXT_FONT") or "Fonts\\FRIZQT__.TTF", 5, "") end
+  end
+  local now = {}
+  for idx in pairs(want) do
+    local fs = _G[name .. "TextLeft" .. idx]
+    if fs and fs.SetFontObject and spacerFont then fs:SetFontObject(spacerFont); now[idx] = true end
+  end
+  b.spIdxs = now
+end
+local function sinkBelowHint(b, tt, name)
+  local n = tt.NumLines and tt:NumLines() or 0
+  local last = b.at + b.span + (b.spacerBelow and 1 or 0)   -- (our blank lines go with ours)
+  local start = b.at - (b.spacer and 1 or 0)
+  for h = last + 1, n do
+    if isHint(lineText(name, "TextLeft", h)) then
+      local rec = {}
+      for i = start, h do
+        rec[i] = { readHalf(_G[name .. "TextLeft" .. i]), readHalf(_G[name .. "TextRight" .. i]) }
+      end
+      -- the lines between ours and the hint, and the hint, move up; ours go under them
+      local order = {}
+      for i = last + 1, h do order[#order + 1] = i end
+      for i = start, last do order[#order + 1] = i end
+      for k, from in ipairs(order) do
+        local i = start + k - 1
+        writeHalf(_G[name .. "TextLeft" .. i], rec[from][1])
+        writeHalf(_G[name .. "TextRight" .. i], rec[from][2])
+      end
+      b.at = h - (last - start) + (b.spacer and 1 or 0)
+      applySpacers(b, name)
+      placeBlock(b, _G[name .. "TextLeft" .. b.at], _G[name .. "TextLeft" .. (b.at + b.span)], tt)
+      if tt.Show then pcall(tt.Show, tt) end   -- (re-measures the lines; our follow then finds ours where they are)
+      return true
+    end
+  end
+end
+local function follow(b, tt)
+  if not b.fill:IsShown() then return end
+  local name = tt.GetName and tt:GetName()
+  if not name then return end
+  if not ours(b, name, b.at) then
+    local n = tt.NumLines and tt:NumLines() or 0
+    local found
+    for at = 1, n - b.span do
+      if ours(b, name, at) then found = at break end
+    end
+    if not found then b.hide() return end
+    b.at = found
+    -- (another addon moved the text, not the font: the small font goes where our blank line now is)
+    applySpacers(b, name)
+    placeBlock(b, _G[name .. "TextLeft" .. found], _G[name .. "TextLeft" .. (found + b.span)], tt)
+  end
+  -- (usually nothing under ours once moved, so this checks no lines a frame)
+  sinkBelowHint(b, tt, name)
+end
+W.tooltipBlockFollow = follow   -- (for tests)
+-- spacer: line first - 1 is our blank line (W.TIP_SPACER), made short; below: so is line last + 1
+function W.tooltipBlock(tt, first, last, spacer, below)
   if not (tt and first and last and last >= first) then return end
   local name = tt.GetName and tt:GetName()
   local top, bottom = name and _G[name .. "TextLeft" .. first], name and _G[name .. "TextLeft" .. last]
@@ -333,19 +471,33 @@ function W.tooltipBlock(tt, first, last)
     for i = 1, 4 do
       local e = tt:CreateTexture(nil, "ARTWORK", nil, -7); e:SetColorTexture(1, 0.82, 0, 0.7); b.edges[i] = e
     end
-    local function hide() b.fill:Hide(); for _, e in ipairs(b.edges) do e:Hide() end end
+    local function hide()
+      b.fill:Hide(); for _, e in ipairs(b.edges) do e:Hide() end
+      local nm = tt.GetName and tt:GetName()
+      if nm then applySpacers(b, nm, true) end
+    end
     b.hide = hide
     if tt.HookScript then
       tt:HookScript("OnHide", hide)
       pcall(tt.HookScript, tt, "OnTooltipCleared", hide)
     end
+    -- (a child of the tooltip, so it runs only while the tooltip shows; one text compare a frame while all is well)
+    b.watch = CreateFrame("Frame", nil, tt)
+    b.watch:SetScript("OnUpdate", function() follow(b, tt) end)
+    -- and at once when the tooltip resizes: ItemTree moves the lines from its OnSizeChanged, and this hook, added
+    -- after its own, runs straight after, so the block is never drawn a frame in the old place (user 2026-12-14:
+    -- it flickered)
+    if tt.HookScript then pcall(tt.HookScript, tt, "OnSizeChanged", function() follow(b, tt) end) end
     blocks[tt] = b
   end
+  b.at, b.span = first, last - first
+  b.spacer = spacer and first > 1 and lineText(name, "TextLeft", first - 1) == W.TIP_SPACER or nil
+  b.spacerBelow = below and lineText(name, "TextLeft", last + 1) == W.TIP_SPACER or nil
+  applySpacers(b, name)
+  b.firstL, b.firstR = lineText(name, "TextLeft", first), lineText(name, "TextRight", first)
+  b.lastL = lineText(name, "TextLeft", last)
+  placeBlock(b, top, bottom, tt)
   local f = b.fill
-  f:ClearAllPoints()
-  f:SetPoint("TOPLEFT", top, "TOPLEFT", -5, 5)
-  f:SetPoint("RIGHT", tt, "RIGHT", -5, 0)
-  f:SetPoint("BOTTOM", bottom, "BOTTOM", 0, -5)
   local e = b.edges
   e[1]:ClearAllPoints(); e[1]:SetPoint("TOPLEFT", f, "TOPLEFT"); e[1]:SetPoint("TOPRIGHT", f, "TOPRIGHT"); e[1]:SetHeight(1)
   e[2]:ClearAllPoints(); e[2]:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT"); e[2]:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT"); e[2]:SetHeight(1)
@@ -354,7 +506,39 @@ function W.tooltipBlock(tt, first, last)
   f:Show(); for _, x in ipairs(e) do x:Show() end
   return b
 end
-W.TIER_HELP = "Big upgrade: 5% or more of your gear's score for the build. Good: 2-5%. Small: under 2%."
+-- the block grows to the tooltip's last line (a line added under it some other way)
+function W.tooltipBlockExtend(tt)
+  local b = blocks[tt]
+  if not (b and b.fill:IsShown()) then return end
+  local n = tt.NumLines and tt:NumLines() or 0
+  if n > b.at + b.span then return W.tooltipBlock(tt, b.at, n, b.spacer) end
+end
+function W.tooltipBlockShown(tt)
+  local b = blocks[tt]
+  return b ~= nil and b.fill:IsShown()
+end
+-- EVERY line Pathway adds under its own block goes through here, so it's inside the block, never under its edge (user
+-- 2026-12-17: "lock this down": the slot's click hint, then its bags/bank lines, each sat under the edge in turn).
+-- Our blank line under the block becomes this line, and a new blank line goes under it. No block: a plain line.
+function W.tipAddOurs(tt, text, r, g, bl, wrap)
+  local b = blocks[tt]
+  local name = tt.GetName and tt:GetName()
+  local n = tt.NumLines and tt:NumLines() or 0
+  if not (b and b.fill:IsShown() and name) then tt:AddLine(text, r, g, bl, wrap) return end
+  local below = b.spacerBelow and b.at + b.span + 1
+  local fs = below == n and _G[name .. "TextLeft" .. n]
+  if fs and fs.SetText then
+    local normal = rawget(_G, "GameTooltipText")
+    if fs.SetFontObject and normal then fs:SetFontObject(normal) end
+    fs:SetText(text)
+    if fs.SetTextColor then fs:SetTextColor(r or 1, g or 1, bl or 1) end
+    tt:AddLine(W.TIP_SPACER)
+    return W.tooltipBlock(tt, b.at, n, b.spacer, true)
+  end
+  tt:AddLine(text, r, g, bl, wrap)
+  return W.tooltipBlockExtend(tt)
+end
+W.TIER_HELP = "Big: 5%+ better gear. Good: 2-5%. Small: under 2%."
 
 -- the game's standard button
 function W.button(parent, w, h, label)
@@ -405,12 +589,20 @@ function W.menu(anchor, items)
       r.hl = r:CreateTexture(nil, "HIGHLIGHT"); r.hl:SetAllPoints(); r.hl:SetColorTexture(1, 0.82, 0, 0.15)
       r:SetScript("OnClick", function(self)
         if self.item and self.item.header then return end   -- (a heading: not a choice)
+        -- a tick box in a pick-several list (user 2026-12-18: one or more specs): the menu stays open, ticks redrawn
+        if self.item and self.item.keepOpen then
+          local anchor, again = menu.anchor, menu.again
+          if self.item.onClick then self.item.onClick() end
+          menu:Hide()
+          if anchor and again then W.menu(anchor, again(anchor)); menu.again = again end
+          return
+        end
         menu:Hide()
         if self.item and self.item.onClick then self.item.onClick() end
       end)
       r:SetScript("OnEnter", function(self)
         if self.item and self.item.tip and GameTooltip then
-          GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+          PW.TipOwner(self)
           GameTooltip:AddLine(self.item.text, 1, 0.82, 0)
           GameTooltip:AddLine(self.item.tip, 1, 1, 1, true)
           GameTooltip:Show()
@@ -704,6 +896,32 @@ function W.section(parent, label)
   return box
 end
 
+-- a plain group for the settings (user 2026-12-18: "do away with the long brown banner and sections"): a gold heading,
+-- a thin rule under it, and the content from W.GROUP_TOP down. b:SetTitle(label) changes the heading.
+W.GROUP_TOP = -30
+function W.group(parent, label)
+  local b = CreateFrame("Frame", nil, parent)
+  b.title = W.text(b, "GameFontNormal"); b.title:SetPoint("TOPLEFT", 2, -2); b.title:SetText(label or "")
+  b.rule = b:CreateTexture(nil, "ARTWORK"); b.rule:SetHeight(1)
+  b.rule:SetPoint("TOPLEFT", 0, -20); b.rule:SetPoint("TOPRIGHT", 0, -20)
+  b.rule:SetColorTexture(1, 0.82, 0, 0.25)
+  function b:SetTitle(t) self.title:SetText(t or "") end
+  return b
+end
+-- a drop-down: a button showing the choice, with the game's down arrow; a click opens W.menu with items() (radio rows)
+function W.dropdown(parent, w, items)
+  local b = W.button(parent, w, 22, "")
+  b.arrow = b:CreateTexture(nil, "OVERLAY"); b.arrow:SetSize(16, 16); b.arrow:SetPoint("RIGHT", -4, 0)
+  b.arrow:SetTexture("Interface\\ChatFrame\\UI-ChatIcon-ScrollDown-Up")
+  local fs = b.GetFontString and b:GetFontString()
+  if fs and fs.ClearAllPoints then
+    fs:ClearAllPoints(); fs:SetPoint("LEFT", 8, 0); fs:SetPoint("RIGHT", -22, 0)
+    if fs.SetJustifyH then fs:SetJustifyH("LEFT") end
+  end
+  b:SetScript("OnClick", function(self) W.menu(self, items(self)); if menu then menu.again = items end end)
+  return b
+end
+
 -- how fresh the prices are (2026-12-04: so it's clear when to scan again). Under 3 hours: grey; under a day: yellow;
 -- older: orange with "scan again". Returns the short text, and tooltip lines.
 W.FRESH_HOURS, W.STALE_HOURS = 3, 24
@@ -713,21 +931,18 @@ function W.bankFreshness()
   local cd = PW:CharData()
   local at = cd.bankAt
   if not at then
-    return W.WARN .. "Bank not seen yet|r", { "Your bank", "Open your bank once so the gear in it counts: Pathway can only "
-      .. "see your bank while it's open, and remembers it after." }
+    return W.WARN .. "Bank not seen yet|r", { "Your bank", "Open it once so its gear counts." }
   end
   local stale = (time() - at) / 86400 >= W.BANK_STALE_DAYS
   local n = #(cd.bankGear or {})
   return (stale and "|cffff8020" or W.GREY) .. "Bank " .. PW.ago(at) .. "|r",
-    { "Your bank", { "Seen", PW.ago(at) }, { "Gear in it", tostring(n) },
-      "Upgrades count the best gear you own, your bank as it was when you last opened it. Moved gear in or out since? "
-      .. "Open the bank again to update it." }
+    { "Your bank", { "Seen", PW.ago(at) }, { "Gear in it", tostring(n) }, "Open it again to update." }
 end
 
 function W.priceFreshness()
   local at, source = PW:PriceAge()
   if not at then
-    return W.RED .. "No prices yet|r", { "No Auction House prices", "Scan at an Auction House: the Pathway Scan button there, or Auctionator's scan." }
+    return W.RED .. "No prices yet|r", { "No Auction House prices", "Scan at an Auction House." }
   end
   local hours = (time() - at) / 3600
   local colour, nudge = W.GREY, nil
@@ -735,11 +950,6 @@ function W.priceFreshness()
   elseif hours >= W.FRESH_HOURS then colour, nudge = W.WARN, nil end
   local textOut = colour .. "Prices " .. PW.ago(at) .. (nudge and (" · " .. nudge) or "") .. "|r"
   local tip = { "Auction House prices", { "Scanned", PW.ago(at) }, { "From", (source or "?") .. " scan" } }
-  if hours >= W.FRESH_HOURS then
-    tip[#tip + 1] = "Prices change through the day and items sell: scan again next time you're at an Auction House "
-      .. "(the Pathway Scan button there, or Auctionator's scan)."
-  else
-    tip[#tip + 1] = "Fresh enough. Items listed since may be missing."
-  end
+  if hours >= W.FRESH_HOURS then tip[#tip + 1] = "Scan again next time you're at an Auction House." end
   return textOut, tip, hours
 end

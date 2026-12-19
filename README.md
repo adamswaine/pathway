@@ -4,8 +4,9 @@ An in-game advisor for **World of Warcraft: Forever**: gear upgrades for your bu
 
 ## What it does
 
-- **Upgrades** (a tab on the Character window, `/pw`): for each slot, the best upgrades for your spec and what you play, from an Auction House scan (or Auctionator's), vendors, quest rewards and boss drops. Try items on to see the difference, put Auction House items on a shopping list, or mark vendors and quest givers on your map.
+- **Upgrades** (a tab on the Character window, `/pw`): for each slot, the best upgrades for what you play (questing, dungeons, AoE, raids), each with its own spec or specs, from an Auction House scan (or Auctionator's), vendors, quest rewards and boss drops. Try items on to see the difference, put Auction House items on a shopping list, or mark vendors and quest givers on your map.
 - **Professions** (a Pathway tab in the profession window, `/pw prof`): the cheapest levelling route from Auction House prices, step by step, to the usual next cap or a skill you type in, with the patterns to buy and the next rank to train; **What makes money**: the crafts and cooldown crafts that sell for more than their materials cost to buy now, with waypoints to the patterns you'd need; for gathering professions, where to go for your skill and what sells best (herbs by the zone they grow in most). Each route step can go on the shopping list.
+- **Waypoint tracker** (`/pw tracker`): a small list of the vendors, drops, trainers and quest rewards you've marked. Each quest shows the whole chain before it, numbered, with what's done, where each step starts, what it asks and where to hand it in; click a diamond for the game's waypoint arrow.
 - **Shopping list** (`/pw shop`): opens beside the Auction House, in folders per profession, and counts what you've bought while it waits in your mailbox.
 - **Auction House scan**: one full scan, with its progress on the Pathway Scan button.
 

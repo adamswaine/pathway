@@ -253,6 +253,10 @@ function PW.PatternQuest(e, side)
       -- what it asks: items to hand in, a reputation, a quest to complete first (PW.QUEST_REQ; user 2026-12-06)
       local rq = PW.QUEST_REQ and PW.QUEST_REQ[id]
       if rq then out.items, out.rep, out.prev, out.skill = rq.items, rq.rep, rq.prev, rq.skill end
+      -- the whole chain before it (user 2026-12-18: only one quest back was known; ForeverDB's chains, PW.FDB.QCHAIN)
+      if PW.FDB.QCHAIN and PW.FDB.QCHAIN[id] and PW.World and PW.World.QuestChain then
+        out.chain = PW.World.QuestChain(id, nil, side == "alliance" and "A" or (side == "horde" and "H") or nil)
+      end
       if not out.map then
         -- the giver not seen in Forever yet: QuestieDB's, if it's installed
         local g = PW.World and PW.World.QuestGiver and PW.World.QuestGiver(id)
@@ -307,9 +311,9 @@ end
 -- isn't picked with any of them (Default: what you buy now).
 local AH_CUT = 0.95
 PW.SELL_WAYS = {
-  { key = "vendor", label = "Vendor", share = 0, tip = "Everything you make to a vendor: sure, sold at once." },
-  { key = "half", label = "Vendor + AH", share = 0.5, tip = "Half of each thing you make on the Auction House, the rest to a vendor." },
-  { key = "ah", label = "AH", share = 1, tip = "Every one sold on the Auction House: the best case, if they all sell." },
+  { key = "vendor", label = "Vendor", share = 0, tip = "All sold to a vendor" },
+  { key = "half", label = "Vendor + AH", share = 0.5, tip = "Half on the AH, half to a vendor" },
+  { key = "ah", label = "AH", share = 1, tip = "All on the AH, if they sell" },
 }
 -- the hidden "Sell what you make" route mode (tests only) credits up to this many of each thing at the AH price
 local BIG_CAP = 20
@@ -383,12 +387,9 @@ end
 -- choice moves to Default once.
 PW.ROUTE_MODES = {
   { key = "budget", label = "Default", short = "cheapest to buy now",
-    tip = "The cheapest way to level: crafts are picked by what their materials cost on the Auction House now. What you "
-      .. "make is still priced (vendor, half on the AH, all on the AH), but what it might sell for doesn't change the route." },
+    tip = nil },   -- (its short words say it: user 2026-12-18)
   { key = "afford", label = "Within my gold", short = "only as far as your gold goes",
-    tip = "Picks crafts like Default, but only as far as your gold goes now: the route stops where it runs out (the "
-      .. "last step cut to the crafts you can pay for), and the shopping list has only that. As your gold grows, the route "
-      .. "goes further." },
+    tip = nil },
 }
 local HIDDEN_BIG = { key = "big", label = "Sell what you make", short = "", tip = "" }
 local ROUTE_MODE = {}
@@ -530,9 +531,14 @@ PW._CraftCost = function(...) return craftCost(...) end   -- (for tests and the 
 -- your crafting professions: { name, rank, max, icon, data = has route data }
 function PW:MyProfessions()
   local out = {}
-  local a, b, c, d, e = call(GetProfessions)
-  for _, idx in ipairs({ a, b, c, d, e }) do
-    local name, icon, rank, max = call(GetProfessionInfo, idx)
+  -- (one per slot, nil where a slot is empty: a numeric loop, not ipairs, which stopped at the first empty slot and
+  -- missed Cooking on a character with no main profession, and Fishing/Cooking behind the empty Archaeology slot;
+  -- user 2026-12-17)
+  local slots = { call(GetProfessions) }
+  for i = 1, 8 do
+    local idx = slots[i]
+    local name, icon, rank, max
+    if idx then name, icon, rank, max = call(GetProfessionInfo, idx) end
     if name then out[#out + 1] = { name = name, icon = icon, rank = rank or 0, max = max or 0, data = PW.RECIPES[name] ~= nil,
       gather = PW.GATHER_KNOWN and PW.GATHER_KNOWN[name] or nil } end
   end
@@ -602,7 +608,12 @@ function PW.QuestBlock(q, forRoute)
   local lvl = PW.MyLevel()
   local need = q.req or q.level
   if need and lvl < need then return "level" end
-  if q.prev then
+  if q.chain then
+    -- quests to do first (the whole chain): only a bar when you couldn't do one of them either (as below)
+    for _, st in ipairs(q.chain) do
+      if (st.req and st.req > 0 and lvl < st.req) or (forRoute and st.level and st.level > lvl) then return "prev" end
+    end
+  elseif q.prev then
     -- a quest to do first: only a bar when you couldn't do that one either (route audit 2026-12-06: blocking it outright
     -- left Blacksmithing 260-300 empty at 60, the Imperial Plate quests all after "A Blue Light Bargain"). Otherwise the
     -- pattern line says to do it first.

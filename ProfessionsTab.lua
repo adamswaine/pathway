@@ -46,7 +46,7 @@ end
 PW.BackColour = backColour
 
 local function showTip(owner, lines)
-  GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+  PW.TipOwner(owner)
   -- every line, past any left out (nil) in the middle: a note after an optional line still shows (the Classic mark)
   lines = lines or {}
   for i = 1, table.maxn(lines) do
@@ -232,9 +232,7 @@ local function buildPage(pf)
     for _, it in ipairs(modeItems()) do out[#out + 1] = it end
     out[#out + 1] = { header = "Other" }
     out[#out + 1] = { text = "Simplify", checked = PW.ProfSimple(), box = true,
-      tip = "Fewer different crafts: keeps making one thing while it still levels you well, and when it changes, picks a "
-        .. "craft that stays useful longer. About half as many different crafts over a whole profession, for a little more "
-        .. "gold. Works with any route.",
+      tip = "About half as many different crafts, for a little more gold.",
       onClick = function() PW.SetSimple(not PW.ProfSimple()); PW.routeCache = nil; PW:PaintProfessions() end }
     return out
   end
@@ -243,8 +241,7 @@ local function buildPage(pf)
   modeBtn:SetScript("OnClick", function(self) Widgets.menu(self, settingsItems()) end)
   modeBtn:SetScript("OnEnter", function(self)
     local m = PW.RouteMode()
-    showTip(self, { "Settings", { "Route", m.label }, { "Simplify", PW.ProfSimple() and "on" or "off" },
-      GREY .. "Click to choose how the route is picked.|r" })
+    showTip(self, { "Settings", { "Route", m.label }, { "Simplify", PW.ProfSimple() and "on" or "off" } })
   end)
   modeBtn:SetScript("OnLeave", hideTip)
   modeBtn:Hide()
@@ -858,7 +855,7 @@ local function waypointButton(pinKey, src, name, icon, id, what, label, forWhat)
     tip = (function()
       local t = { what.head or what[1], what.head and (what[1] .. (what[2] and (", " .. what[2]) or "")) or what[2] }
       if what.more then t[#t + 1] = what.more end
-      t[#t + 1] = onMap and "On your map (its diamond). Click to take it off." or ("Click to mark " .. what[3] .. " on your map.")
+      -- (the button's label says what a click does: user 2026-12-18, no repeat here)
       return t
     end)() }
 end
@@ -879,8 +876,7 @@ local function patternShopButton(item, profName, price)
       else PW.Shop.Add({ key = tostring(item), id = item, name = nm, need = 1, kind = "mat", price = price, folder = profName }) end
       PW:PaintProfessions()
     end,
-    tip = on and { "On your shopping list", "Click to take the pattern back off." }
-      or { "Add the pattern to your shopping list", nm .. ", into the " .. profName .. " folder. It may sell before you get there: scan again to check." } }
+    tip = nil }   -- (the label says it: user 2026-12-18)
 end
 
 local function patternRow(profName, recipeName, product, fallback, spell)
@@ -893,9 +889,7 @@ local function patternRow(profName, recipeName, product, fallback, spell)
     return { icon = itemIcon(fdb.item), picked = true, left = WARN .. "Pattern:|r " .. recipeName,
       right = money(ahPrice),
       button = patternShopButton(fdb.item, profName, ahPrice),
-      tip = { nm, "Needed first: you don't know " .. recipeName .. " yet.", "No vendor sells it to you"
-          .. ((fdb.none and fdb.drop) and (" (it drops from " .. fdb.drop .. ")") or "") .. ", but it was on the Auction House at your last scan.",
-        GREY .. "It may sell before you get there: scan again to check.|r" } }
+      tip = { nm, "No vendor sells it to you" .. ((fdb.none and fdb.drop) and (" (drops from " .. fdb.drop .. ")") or "") .. "; on the Auction House at your last scan." } }
   end
   -- ForeverDB knows the pattern but no vendor sells it to you in Forever: say so, with where it drops, rather than
   -- QuestieDB's Classic vendor (user 2026-12-05: an Alliance hunter sent to a Horde vendor in Arathi Highlands)
@@ -916,7 +910,13 @@ local function patternRow(profName, recipeName, product, fallback, spell)
     if q.skill then
       asks[#asks + 1] = "Needs " .. tostring(q.skill[1]):gsub("^%l", string.upper) .. " " .. q.skill[2] .. " " .. PW.CLASSIC_ICON
     end
-    if q.prev then
+    if q.chain and #q.chain > 0 then
+      -- the whole chain, first to last (user 2026-12-18: only the quest right before was named)
+      local names = PW.World.BeforeNames(q.chain)
+      local more = #q.chain - #names
+      asks[#asks + 1] = ("Complete first (%d %s): %s%s"):format(#q.chain, #q.chain == 1 and "quest" or "quests", table.concat(names, ", "),
+        more > 0 and (", and " .. more .. " more") or "")
+    elseif q.prev and not q.chain then
       local done = call(C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted, q.prev[1])
       asks[#asks + 1] = (done and "Done first: " or "Complete first: ") .. q.prev[2] .. " " .. PW.CLASSIC_ICON
     end
@@ -925,20 +925,19 @@ local function patternRow(profName, recipeName, product, fallback, spell)
       right = "",
       button = src and waypointButton("quest:" .. q.id, src, q.name, itemIcon(fdb.item), fdb.item,
         { q.name, (q.giver or "?") .. ", " .. (q.zone or "?"), "the quest giver" }, "Add Quest Waypoint") or nil,
-      tip = { nm, "Needed first: you don't know " .. recipeName .. " yet.", "A quest gives it: " .. q.name .. (q.level and (" (level " .. q.level .. (q.req and (", from level " .. q.req) or "") .. ")") or "") .. ".",
-        q.giver and ("From " .. q.giver .. ", " .. (q.zone or "?") .. ".")
-          or "Where its giver stands isn't known yet.",
+      tip = { nm, "Quest reward: " .. q.name .. (q.level and (" (level " .. q.level .. (q.req and (", from level " .. q.req) or "") .. ")") or "") .. ".",
+        q.giver and ("From " .. q.giver .. ", " .. (q.zone or "?"))
+          or "Quest giver's location not known",
         asks[1] and { "", asks[1] } or nil, asks[2] and { "", asks[2] } or nil, asks[3] and { "", asks[3] } or nil,
         q.items and (GREY .. "What it asks: Wowhead Forever.|r") or nil,
-        GREY .. FDB_CREDIT .. "|r", (q.classic or q.prev) and PW.CLASSIC_NOTE or nil } }
+        (q.classic or q.prev) and PW.CLASSIC_NOTE or nil } }
   end
   if fdb and fdb.none then
     usedFDB = true
     local nm = PW.itemName(fdb.item)
     return { icon = itemIcon(fdb.item), picked = true, left = WARN .. "Pattern:|r " .. recipeName,
       right = "",
-      tip = { nm, "Needed first: you don't know " .. recipeName .. " yet.", "No vendor has been seen selling it to your faction in WoW Forever.",
-        fdb.drop and ("It drops from " .. fdb.drop .. ".") or "" } }
+      tip = { nm, "No vendor sells it to your faction", fdb.drop and ("Drops from " .. fdb.drop) or nil } }
   end
   local pat = PW.World and PW.World.Pattern(profName, recipeName)
   local price = fdb and fdb.price
@@ -954,11 +953,10 @@ local function patternRow(profName, recipeName, product, fallback, spell)
     left = WARN .. "Pattern:|r " .. recipeName,
     right = price and money(price) or "",
     button = btn,
-    tip = { patName, "Needed first: you don't know " .. recipeName .. " yet.",
-      src and ("Sold by " .. (src.name or "a vendor") .. (src.title and (" <" .. src.title .. ">") or "") .. ", " .. (src.zone or "?") .. ".")
-        or (fallback and (fallback:gsub("^%l", string.upper) .. ".")) or (pat and "No vendor for you found in QuestieDB." or "Vendor not found (needs QuestieDB)."),
-      price and "Its price is before any reputation discount." or "Pathway doesn't have this pattern's price; the vendor shows it.",
-      price and (GREY .. FDB_CREDIT .. "|r") or nil,
+    tip = { patName,
+      src and ("Sold by " .. (src.name or "a vendor") .. ", " .. (src.zone or "?"))
+        or (fallback and (fallback:gsub("^%l", string.upper))) or (pat and "No vendor found for you" or "Vendor not known (QuestieDB knows more)"),
+      not price and "Price not known" or nil,
       src and src.classic and PW.CLASSIC_NOTE or nil } }
 end
 
@@ -1084,8 +1082,7 @@ local function rankRow(p, cap)
         right = (ready and "" or GREY) .. money(row[9]) .. (ready and "" or "|r"),
         rankCost = row[9],
         button = waypointButton("rankbook:" .. p.name, src, bookName, itemIcon(book), book, { bookName, where, "the vendor" }, "Add Vendor Waypoint"),
-        tip = { "Learn " .. r[1], "Buy " .. bookName .. " from " .. where .. ", and read it.", levelTip,
-          capLine, GREY .. FDB_CREDIT .. "|r" } }
+        tip = { "Learn " .. r[1], "Buy and read " .. bookName, "From " .. where, levelTip, capLine } }
     end
     local src = { kind = "quest", quest = row[2], name = row[3], giver = row[4], map = row[5], x = row[6], y = row[7],
       zone = row[8], level = row[9], req = row[10], fdb = true }
@@ -1098,15 +1095,14 @@ local function rankRow(p, cap)
       left = (ready and WARN or GREY) .. "Learn " .. r[1] .. "|r",
       right = "",
       button = waypointButton("rankquest:" .. p.name, src, row[3], p.icon, nil, { row[3], row[4] .. ", " .. row[8], "the quest giver" }, "Add Quest Waypoint"),
-      tip = { "Learn " .. r[1], "The quest " .. row[3] .. " (level " .. row[9] .. ", from level " .. row[10] .. ") teaches it.",
-        "From " .. row[4] .. ", " .. row[8] .. ".", levelTip, skillTip, capLine, GREY .. FDB_CREDIT .. "|r" } }
+      tip = { "Learn " .. r[1], "Quest: " .. row[3] .. " (level " .. row[9] .. ")", "From " .. row[4] .. ", " .. row[8], levelTip, skillTip, capLine } }
   end
   local how = RANK_HOW[p.name] and RANK_HOW[p.name][cap]
   if how then
     return { icon = p.icon, dim = not ready or nil,
       left = (ready and WARN or GREY) .. how[1] .. "|r",
       tip = { how[1], how[2], { "Needs level", ready and tostring(r[2]) or (RED .. r[2] .. "  (you're " .. lvl .. ")|r") },
-        "Your " .. p.name .. " can't go past " .. cap .. " until you do." } }
+        "Caps your skill at " .. cap .. " until learned" } }
   end
   local cost = PW.World and PW.World.RankCost and PW.World.RankCost(p.name, cap)
   if cost then usedFDB = true end
@@ -1119,14 +1115,10 @@ local function rankRow(p, cap)
     { prof = p.name, cap = cap }) or nil
   local tip = { what,
     { "Needs level", ready and tostring(r[2]) or (RED .. r[2] .. "  (you're " .. lvl .. ")|r") },
-    (not cost) and { "Cost", "not known yet (shown at the trainer)" } or nil,
-    cap == 1 and ("A " .. p.name .. " trainer teaches it (Apprentice, up to 75).")
-      or ("Trainable from skill " .. (cap - 25) .. ". Your " .. p.name .. " can't go past " .. cap .. " until you do, and the next recipes need it."),
-    (not tr) and ("At any " .. p.name .. " trainer.") or nil,
-    tr and ("Trainer: " .. (tr.name or "a trainer") .. (tr.title and (" <" .. tr.title .. ">") or "") .. ", " .. (tr.zone or "?")
-      .. (tr.taught and (tr.seen and ": players saw them teach it in WoW Forever." or ".")
-        or (". QuestieDB doesn't say which trainers teach " .. r[1] .. ": one titled Artisan or Master, or in your zone, is picked."))) or nil,
-    (cost or (tr and tr.fdb)) and (GREY .. FDB_CREDIT .. "|r") or nil,
+    (not cost) and { "Cost", "not known" } or nil,
+    cap > 1 and ("From skill " .. (cap - 25) .. "; caps your skill at " .. cap .. " until learned") or nil,
+    (not tr) and ("Any " .. p.name .. " trainer") or nil,
+    tr and ("Trainer: " .. (tr.name or "a trainer") .. ", " .. (tr.zone or "?") .. ((not tr.taught) and " (a likely one)" or "")) or nil,
     tr and tr.classic and PW.CLASSIC_NOTE or nil }
   return { icon = p.icon, dim = not ready or nil,
     -- (the trainer, where and the level: in the tooltip; user 2026-12-07)
@@ -1403,11 +1395,8 @@ local function paintProfessions()
           -- your band's bar is filled to your skill; the next band's is empty (user 2026-12-05: no "you are here" text)
           bar = { b[1], b[2], i == ci and p.rank or nil }, chevron = clickable or nil,
           tip = { ("%d-%d"):format(b[1], b[2]), b[3],
-            PW.ZonesTooHigh(b[3]) and (RED .. "Above your level: " .. PW.ZonesTooHigh(b[3]) .. ".|r") or nil,
-            i == ci and ("Your skill: " .. p.rank .. ".") or "The next band.",
-            clickable and ("Click to see what " .. (g.see or "grows") .. " there.") or nil,
-            g.tip and (GREY .. g.tip .. "|r") or nil, g.source and (GREY .. "Source: " .. g.source .. ".|r") or nil,
-            b.fdb and (GREY .. "Zones: the most to gather in this range (ForeverDB, from Classic's spawns until players see them in Forever). " .. FDB_CREDIT .. "|r") or nil },
+            PW.ZonesTooHigh(b[3]) and (RED .. "Above your level: " .. PW.ZonesTooHigh(b[3]) .. "|r") or nil,
+            g.tip and (GREY .. g.tip .. "|r") or nil },
           picked = clickable and i == pick or nil,
           onClick = clickable and function() PW.gatherPick = { prof = p.name, i = i }; PW:PaintProfessions() end or nil }
       end
@@ -1419,10 +1408,9 @@ local function paintProfessions()
           local later = sk and sk > p.rank
           list[#list + 1] = { icon = itemIcon(id), left = later and (GREY .. nameOf(id) .. "|r") or nameOf(id), dim = later or nil,
             right = prices and prices[id] and money(prices[id]) or "",
-            tip = sk and { nameOf(id), later and (RED .. "Needs " .. p.name .. " " .. sk .. ".|r") or { "Needs", p.name .. " " .. sk },
+            tip = sk and { nameOf(id), later and (RED .. "Needs " .. p.name .. " " .. sk .. "|r") or { "Needs", p.name .. " " .. sk },
               zone and { "Grows most in", zone } or nil,
-              PW.ZonesTooHigh(zone) and (RED .. "Above your level: " .. PW.ZonesTooHigh(zone) .. ".|r") or nil,
-              GREY .. "Skill and zone: Wowhead Forever.|r" } or nil }
+              PW.ZonesTooHigh(zone) and (RED .. "Above your level: " .. PW.ZonesTooHigh(zone) .. "|r") or nil } or nil }
         end
       end
     else
@@ -1438,22 +1426,20 @@ local function paintProfessions()
         -- herbs of the range grow; user 2026-12-08: Gromsblood read as growing in Stranglethorn Vale)
         local tip
         if e.skill then
-          tip = { nameOf(e.id), e.later and (RED .. "Needs " .. p.name .. " " .. e.skill .. ".|r") or { "Needs", p.name .. " " .. e.skill },
+          tip = { nameOf(e.id), e.later and (RED .. "Needs " .. p.name .. " " .. e.skill .. "|r") or { "Needs", p.name .. " " .. e.skill },
             e.zone and { "Grows most in", e.zone } or nil,
-            PW.ZonesTooHigh(e.zone) and (RED .. "Above your level: " .. PW.ZonesTooHigh(e.zone) .. ".|r") or nil,
-            GREY .. "Skill and zone: Wowhead Forever.|r" }
+            PW.ZonesTooHigh(e.zone) and (RED .. "Above your level: " .. PW.ZonesTooHigh(e.zone) .. "|r") or nil }
         else
           tip = { nameOf(e.id), { "Skill", ("%d-%d"):format(e.band[1], e.band[2]) }, (e.band[3]:gsub("%s*%b()", "")),
-            PW.ZonesTooHigh(e.band[3]) and (RED .. "Above your level: " .. PW.ZonesTooHigh(e.band[3]) .. ".|r") or nil }
+            PW.ZonesTooHigh(e.band[3]) and (RED .. "Above your level: " .. PW.ZonesTooHigh(e.band[3]) .. "|r") or nil }
         end
-        tip[#tip + 1] = GREY .. "The price is the cheapest listing on your Auction House; selling a stack may take a while.|r"
         list[#list + 1] = { icon = itemIcon(e.id), left = e.later and (GREY .. nameOf(e.id) .. "|r") or nameOf(e.id), dim = e.later or nil,
           right = money(e.price), tip = tip }
       end
     end
     -- the credit line here too (rank trainers and zones past 225 come from ForeverDB)
-    creditFs:SetText("Trainers and zones: " .. FDB_CREDIT .. ".")
-    creditFs:SetShown(usedFDB == true)
+    creditFs:SetText(FDB_CREDIT)
+    creditFs:SetShown(true)   -- (always: the credit for every tooltip on the page, user 2026-12-18)
     setLines(list)
     return
   end
@@ -1463,8 +1449,8 @@ local function paintProfessions()
     local rk = nextRankRow(p)
     if rk then table.insert(nl, 1, rk) end
     if p.unlearned then for i, r in ipairs(previewHead(p, mains)) do table.insert(nl, i, r) end end
-    creditFs:SetText("Trainers: " .. FDB_CREDIT .. ".")
-    creditFs:SetShown(usedFDB == true)
+    creditFs:SetText(FDB_CREDIT)
+    creditFs:SetShown(true)   -- (always: the credit for every tooltip on the page, user 2026-12-18)
     setLines(nl)
     return
   end
@@ -1569,16 +1555,14 @@ local function paintProfessions()
       -- on the Route box's banner (user 2026-12-06: no note in the route, the button back under its heading)
       routeHead.button = { text = nextOnly and "Show all steps" or "Next step only", on = nil,
         onClick = function() if nextOnly then PathwayDB.nextStepOnly = false else PathwayDB.nextStepOnly = nil end; PW:PaintProfessions() end,
-        tip = nextOnly and { "Next step only", ("The Route and Shopping list show only the step you're on (%d more after it), "
-            .. "and the totals are for that step. Click to show the whole route again."):format(laterN) }
-          or { "All steps", ("All %d steps, with what each needs. Click to show only the step you're on in the Route and Shopping "
-            .. "list, with the totals for that step: less to read. The rest of the route is kept."):format(laterN + 1) } }
+        tip = nextOnly and { "Next step only", ("%d more steps after this one."):format(laterN) }
+          or { "All steps", "Click to show only the step you're on." } }
     end
     if saving > 0 and saved.dismissed ~= bestSig then
       list[#list + 1] = { note = ("A cheaper route turned up since you started this one: about %s less. Your route is shown below.")
           :format(money(saving)),
         button = { text = "Compare", onClick = function() PW.routeCompare = p.name; PW:PaintProfessions() end,
-          tip = { "Compare routes", "Yours and the cheaper one side by side, to keep yours or switch." } } }
+          tip = nil } }
     end
     if afford and afford.cut then
       list[#list + 1] = { note = afford.reach
@@ -1586,8 +1570,7 @@ local function paintProfessions()
             money(afford.gold), afford.reach, money(math.max(0, afford.whole - afford.spent)))
           or ("Your gold (%s) doesn't cover the next step yet (about %s). Make profit lists crafts that earn some."):format(
             money(afford.gold), money(afford.whole)),
-        tip = { "Within my gold", "Only the steps you can pay for now: the materials to buy and the recipes or patterns to learn. "
-          .. "Untick Within my gold to see the whole route." } }
+        tip = nil }
     end
     -- (the front clean, the detail in tooltips: user 2026-12-07) why steps are hidden: Show unavailable's tooltip
     unavailBox.extra = hiddenN > 0 and (WARN .. ("Hidden now: the steps past %d, until you can train %s (level %d).")
@@ -1626,46 +1609,44 @@ local function paintProfessions()
         local atTr = not (sg.known or needsPattern or only) and recipeTrainer(p.name, sg.r.learn, sg.r.spell) or nil
         -- (who, when there's a waypoint: in its button's tooltip, not a grey line cut off beside it; user 2026-12-06)
         local onlyBtn = only and only.map and not later
-        local tip = { sg.r.name, ("Skill %d to %d: about %d crafts."):format(sg.from, sg.to, sg.crafts) }
-        if later then tip[#tip + 1] = RED .. "Needs " .. rk[1] .. " (level " .. rk[2] .. ") first.|r" end
+        local tip = { sg.r.name, ("About %d crafts"):format(sg.crafts) }
+        if later then tip[#tip + 1] = RED .. "Needs " .. rk[1] .. " (level " .. rk[2] .. ") first|r" end
         if not (sg.known or needsPattern) then
-          tip[#tip + 1] = WARN .. "Not learned yet: " .. (teach and ("a trainer teaches it for " .. money(teach) .. ".") or "a trainer teaches it.") .. "|r"
+          tip[#tip + 1] = WARN .. "Learn it at a trainer" .. (teach and (" for " .. money(teach)) or "") .. "|r"
         end
         -- (its cost is in the row's column: not again here, user 2026-12-07)
         if back or allAH then
           -- what it sells for three ways, and what it really costs each way (user 2026-12-08)
           local n = sg.crafts * PW.CraftCount(sg.r)
-          tip[#tip + 1] = ("Selling the %d you make%s:"):format(n, each and each > 0 and (" (a vendor pays " .. money(each) .. " each)") or "")
-          for _, w in ipairs({ { "Sell Vendor", back or 0 }, { "Sell Vendor + AH", half or back or 0 }, { "Sell AH", allAH or back or 0 } }) do
-            tip[#tip + 1] = { w[1], money(w[2]) .. (cost and (GREY .. "   really costs " .. money(math.max(0, cost - w[2])) .. "|r") or "") }
+          tip[#tip + 1] = ("Selling the %d you make:"):format(n)
+          for _, w in ipairs({ { "To a vendor", back or 0 }, { "Half each", half or back or 0 }, { "On the AH", allAH or back or 0 } }) do
+            tip[#tip + 1] = { w[1], money(w[2]) .. (cost and (GREY .. "   net " .. money(math.max(0, cost - w[2])) .. "|r") or "") }
           end
         elseif kept then
-          tip[#tip + 1] = "What it makes is used by later steps, so it isn't sold."
+          tip[#tip + 1] = "Used by later steps, not sold"
         elseif PW.NoVendorPrice(sg.r.product) then
-          tip[#tip + 1] = "Vendors don't buy it and too few are on the Auction House to count on, so nothing is made back. It's still on the route because it's the cheapest way to level here."
+          tip[#tip + 1] = "Can't be sold back, but still the cheapest way to level here"
         end
         -- an AH price left out: too few listed to count on (user 2026-12-06: one Minor Mana Potion at 25g)
         do
           local _, listed, thin = PW.AHSellPrice(sg.r.product, market)
           if listed then
-            tip[#tip + 1] = ("Only %d listed on the Auction House (at %s): too few to count on, so a vendor's price is used for the AH figures."):format(listed, money(thin))
+            tip[#tip + 1] = ("Only %d on the AH: vendor price used"):format(listed)
           end
         end
-        if needsPattern then tip[#tip + 1] = "Needs its pattern first (the line above)." end
+
         if atTr then
-          tip[#tip + 1] = "From " .. atTr.name .. (atTr.title and (" <" .. atTr.title .. ">") or "") .. ", " .. (atTr.zone or "?")
-            .. ", or any " .. p.name .. " trainer who teaches this rank."
+          tip[#tip + 1] = "Trainer: " .. atTr.name .. ", " .. (atTr.zone or "?")
           if atTr.classic then tip[#tip + 1] = PW.CLASSIC_NOTE end
         end
         if only then
-          tip[#tip + 1] = "Only some trainers teach it. For you: " .. only.name .. (only.title and (" <" .. only.title .. ">") or "") .. ", " .. only.zone .. "."
+          tip[#tip + 1] = "Only some trainers teach it: " .. only.name .. ", " .. only.zone
           for _, t in ipairs(PW.FDB.FEW_TRAINERS[sg.r.spell]) do
             if t[3] ~= only.name and t[1] == (call(UnitFactionGroup, "player") == "Horde" and "H" or "A") then
               tip[#tip + 1] = GREY .. "Also: " .. t[3] .. (t[4] ~= "" and (" <" .. t[4] .. ">") or "") .. ", " .. t[8] .. "|r"
             end
           end
-          tip[#tip + 1] = only.classic and PW.CLASSIC_NOTE or (GREY .. "Seen teaching it in WoW Forever.|r")
-          tip[#tip + 1] = GREY .. FDB_CREDIT .. "|r"
+          if only.classic then tip[#tip + 1] = PW.CLASSIC_NOTE end
         end
         list[#list + 1] = { icon = sg.r.product and itemIcon(sg.r.product), indent = needsPattern and 22 or nil, tree = needsPattern or nil,
           dim = later or nil,
@@ -1681,12 +1662,12 @@ local function paintProfessions()
         -- nothing in reach here: say why, and from which level (route audit 2026-12-06)
         local at = PW.ReachLevel(p.name, sg.from)
         list[#list + 1] = at and { left = ("%d-%d   " .. GREY .. "nothing to learn yet: come back at level %d|r"):format(sg.from, sg.to, at),
-            tip = { "Nothing in reach here yet", ("The recipes for these skill points are learned in places or from quests well above your level. One comes within reach at level %d."):format(at) } }
+            tip = nil }
           or (function()
             local rr = PW.ReachRep(p.name, sg.from, sg.to - 1)
             if not rr then return { left = ("%d-%d   " .. GREY .. "no priced recipe here|r"):format(sg.from, sg.to) } end
             return { left = ("%d-%d   " .. GREY .. "needs %s with %s|r"):format(sg.from, sg.to, rr[3], rr[1]),
-              tip = { "Reputation needed here", ("The patterns for these skill points are sold only to those %s or better with %s (%s, for one)."):format(rr[3], rr[1], rr[4]) } }
+              tip = { "Reputation needed", ("Patterns here need %s with %s (e.g. %s)"):format(rr[3], rr[1], rr[4]) } }
           end)()
       end
     end
@@ -1748,8 +1729,7 @@ local function paintProfessions()
           cols = { "x" .. sg.crafts, money(total), sellCol(back), sellCol(half), sellCol(allAH) },
           button = ah and { text = added and "Added to AH List" or "Add to AH List", on = added,
             onClick = function() PW.ToggleRouteStep(items, p.name, what) end,
-            tip = added and { "On your shopping list", "Click to take this step's materials back off." }
-              or { "Add to shopping list", "This step's Auction House materials, into the " .. p.name .. " folder." } } or nil }
+            tip = nil } or nil }   -- (the label says it: user 2026-12-18)
         firstStep = false
         for _, it in ipairs(items) do
           -- Qty is what's still to buy, what you have taken off; what you have is in the tooltip (user 2026-12-06: "it's a
@@ -1760,13 +1740,10 @@ local function paintProfessions()
             cols = toBuy > 0 and { "x" .. toBuy, it.cost and money(it.cost) or (GREY .. "none listed|r"), "", "", "" }
               or { GREY .. "-|r", GREEN .. "covered|r", "", "", "" },
             tip = (function()
-              local t = { nm, { "Needed", tostring(toBuy + (it.have or 0)) }, { "You have", tostring(it.have or 0) },
-                { "How", it.how == "AH" and "Auction House"
-                  or it.how == "not on the AH" and "Auction House: none listed at your last scan (scan again)" or it.how },
-                { "Each", it.unit and money(it.unit) or "-" } }
-              t[#t + 1] = "You have counts your bags and bank (and what's waiting in your mailbox)."
+              local t = { nm, { "Needed", tostring(toBuy + (it.have or 0)) }, { "You have", tostring(it.have or 0) .. GREY .. " (bags, bank, mail)|r" },
+                { "Each", it.unit and money(it.unit) or (it.how == "not on the AH" and "none on the AH" or "-") } }
               if madeAt[it.id] and it.qty > 0 then
-                t[#t + 1] = "The step at " .. madeAt[it.id] .. " makes some. Buy the rest when you get here: what you've made is in your bags by then, and this counts them."
+                t[#t + 1] = "The " .. madeAt[it.id] .. " step makes some"
               end
               return t
             end)() }
@@ -1778,11 +1755,9 @@ local function paintProfessions()
     local spend = (hiddenN > 0 or nextOnly or afford) and shownTotal or route.total
     local function real(b) return money(math.max(0, spend - b)) end
     local sums = { { "Costs", money(spend) },
-      { "Really costs: vendor", real(shownBack) }, { "vendor + AH", real(shownHalf) }, { "AH", real(shownAH) } }
+      { "Net, selling to a vendor", real(shownBack) }, { "Net, half on the AH", real(shownHalf) }, { "Net, all on the AH", real(shownAH) } }
     allRow.tip = { nextOnly and "Next step" or "Whole route", sums[1], sums[2], sums[3], sums[4],
-      "Costs: the materials to buy. Sell price: what a vendor pays for what the route makes that isn't used again later. "
-        .. "Vendor + AH: half of each sold on the Auction House, the rest to a vendor. AH: every one on the Auction House "
-        .. "(the cheapest listing now, less its 5% cut, only with a few listed).", averages }
+      GREY .. "Net: cost minus what selling the crafts makes back (AH after its 5% cut). Crafts are averages: buy a few extra.|r" }
     if hiddenN > 0 and shownSteps == 0 then
       list[#list] = nil   -- no headings over nothing
       list[#list + 1] = { left = GREY .. "Nothing to buy yet|r", sub = GREY .. "until you can train " .. rk[1] .. " (level " .. rk[2] .. ")|r" }
@@ -1796,9 +1771,7 @@ local function paintProfessions()
           PW:Print(all and ("took the whole %s route off your shopping list."):format(p.name)
             or ("added the whole %s route to the %s folder of your shopping list; it opens beside the Auction House."):format(p.name, p.name))
         end,
-        tip = all and { "On your shopping list", "Every step is on the list. Click to take them all back off." }
-          or { "Add all to shopping list", "Every step below not on the list yet, its Auction House materials in the amounts still needed, "
-            .. "into the " .. p.name .. " folder. The list opens beside the Auction House.", sums[1], sums[2], sums[3], sums[4] } }
+        tip = nil }   -- (the label says it; the sums are on the headings: user 2026-12-18)
     end
     -- the route's total at the foot, with your gold beside it (user 2026-12-06: a 150g route she couldn't afford looked
     -- like any other): Costs in red when it's more than you have
@@ -1809,7 +1782,7 @@ local function paintProfessions()
         left = nextOnly and "|cffffd100Total for this step|r" or "|cffffd100Total|r",   -- (your gold is at the top of the page)
         cols = { "", (spend > gold and RED or "") .. money(spend) .. (spend > gold and "|r" or ""), tot(shownBack), tot(shownHalf), tot(shownAH) },
         tip = { nextOnly and "Next step" or "Whole route", sums[2], sums[3], sums[4], { "You have", money(gold) },
-          spend > gold and (RED .. "Costs more than you have: buy step by step as you go, or level another way first.|r") or nil } }
+          spend > gold and (RED .. "More than you have: buy step by step|r") or nil } }
     end
     if p.unlearned then
       do
@@ -1818,14 +1791,14 @@ local function paintProfessions()
         local whole = spend + learn
         list[#list + 1] = { colhead = true, shop = true, left = "|cffffd100Training, recipes and patterns|r", cols = { "", money(learn), "", "", "" },
           tip = { "Learning it", { "Ranks", money(rankSum) }, { "Recipes and patterns", money(PW.RouteLearnCost(route)) },
-            "Where a price isn't known yet, it isn't counted." } }
+            GREY .. "Unknown prices not counted|r" } }
         local function wtot(b) return b > 0 and (backColour(b, whole) .. money(b) .. "|r") or (GREY .. "-|r") end
         local function wreal(b) return money(math.max(0, whole - b)) end
         list[#list + 1] = { colhead = true, divider = true, shop = true, left = "|cffffd100From scratch to 300|r",
           cols = { "", money(whole), wtot(shownBack), wtot(shownHalf), wtot(shownAH) },
           tip = { p.name .. " from skill 1 to 300", { "Costs", money(whole) },
-            { "Really costs: vendor", wreal(shownBack) }, { "vendor + AH", wreal(shownHalf) }, { "AH", wreal(shownAH) },
-            "Today's prices: they change, and so does the route." } }
+            { "Net, selling to a vendor", wreal(shownBack) }, { "Net, half on the AH", wreal(shownHalf) }, { "Net, all on the AH", wreal(shownAH) },
+            GREY .. "At today's prices|r" } }
       end
     end
   elseif p.unlearned then
@@ -1911,10 +1884,9 @@ local function paintProfessions()
       return money(buy)
     end
     local function haveLine(have)
-      return (have or 0) > 0 and { "", "You have some of the materials (worth " .. money(have) .. "): not counted in Materials." } or nil
+      return (have or 0) > 0 and { "", "Materials you have (" .. money(have) .. ") aren't counted" } or nil
     end
-    local NOTE = GREY .. "Profit is after the 5% Auction House cut, less what the materials cost to buy now. The cheapest listing "
-      .. "isn't a promise it sells: check how many are listed before making a stack.|r"
+    local NOTE = nil   -- (said once, on the column headings: user 2026-12-18, not on every row)
     local entries = {}
     -- Known only (user 2026-12-07: a toggle on the box's banner, as the route's Next step only): only recipes you know
     local knownOnly = PathwayDB.profitKnownOnly == true
@@ -1927,7 +1899,7 @@ local function paintProfessions()
       local rows, need = {}, {}
       local lrn = e.needPattern and learnInfo({ spell = cc.spell, src = "V", cooldown = true, name = cc.name, product = cc.product, learn = cc.skill }, cc.unlock .. ".")
       if e.needSkill then
-        need[#need + 1] = RED .. ("Needs %s %d. You have %d."):format(p.name, cc.skill, p.rank) .. "|r"
+        need[#need + 1] = RED .. ("Needs %s %d (you have %d)"):format(p.name, cc.skill, p.rank) .. "|r"
         if RANKS[p.max] and p.rank >= p.max then need[#need + 1] = { "", "Train " .. RANKS[p.max][1] .. " first." } end
       end
       if lrn then
@@ -1936,11 +1908,11 @@ local function paintProfessions()
       end
       if e.needItem then
         local price = prices and prices[cc.item]
-        need[#need + 1] = WARN .. "Needs " .. nameOf(cc.item) .. " in your bags.|r"
-        need[#need + 1] = { "", (cc.itemWhere or "Auction House") .. (price and (": " .. money(price) .. " now") or "") .. "." }
+        need[#need + 1] = WARN .. "Needs " .. nameOf(cc.item) .. " in your bags|r"
+        need[#need + 1] = { "", (cc.itemWhere or "Auction House") .. (price and (": " .. money(price)) or "") }
       end
       local can = #need == 0
-      local tip = { cc.name, { "A cooldown craft", "every " .. cc.every } }
+      local tip = { cc.name, { "Cooldown", "every " .. cc.every } }
       for _, l in ipairs(need) do tip[#tip + 1] = l end
       if can then tip[#tip + 1] = (e.ready and GREEN or WARN) .. e.status .. "|r" end
       tip[#tip + 1] = haveLine(e.have)
@@ -1968,12 +1940,12 @@ local function paintProfessions()
             (u.extra > 0 and GREEN or RED) .. (u.extra > 0 and "+" or "") .. "|r" .. money(u.extra) },
           button = ul and ul.button or nil,
           tip = { u.r.name,
-            (not u.skillOK) and (RED .. "Needs " .. u.prof .. " " .. u.r.learn .. ".|r") or nil,
+            (not u.skillOK) and (RED .. "Needs " .. u.prof .. " " .. u.r.learn .. "|r") or nil,
             ul and { WARN .. ul.how .. "|r", ul.cost and money(ul.cost) or "" } or nil,
             ul and { "", ul.where } or nil,
-            ("Uses %d %s: in Materials at what they'd sell for, after the AH cut."):format(u.n, prodName),
-            { "Selling the " .. u.n .. " instead", u.raw and money(u.rawValue) or "no price" },
-            { "So making it brings", u.raw and (money(u.extra) .. " more") or "" },
+            ("Uses %d %s"):format(u.n, prodName),
+            { "Selling them instead", u.raw and money(u.rawValue) or "no price" },
+            { "Making it earns", u.raw and (money(u.extra) .. " more") or "" },
             haveLine(u.have), NOTE } }
         end
       end
@@ -1997,7 +1969,7 @@ local function paintProfessions()
           tip = { m.r.name,
             lrn and { WARN .. lrn.how .. "|r", lrn.cost and money(lrn.cost) or "" } or nil,
             lrn and { "", lrn.where } or nil,
-            (m.count or 1) > 1 and ("Makes " .. m.count .. ", " .. money(m.sell) .. " each: Sells is for all of them.") or nil,
+            (m.count or 1) > 1 and ("Makes " .. m.count .. ", " .. money(m.sell) .. " each") or nil,
             haveLine(m.have), NOTE } } } }
       end
     end
@@ -2005,18 +1977,15 @@ local function paintProfessions()
     list[#list + 1] = { header = "What makes money", button = (knownOnly or unknownN > 0) and {
       text = knownOnly and "Show all crafts" or "Known only",
       onClick = function() PathwayDB.profitKnownOnly = (not knownOnly) or nil; PW:PaintProfessions() end,
-      tip = knownOnly and { "Known only", ("Only recipes you know. %d you'd have to learn first %s hidden. Click to show them too.")
-          :format(hiddenN, hiddenN == 1 and "is" or "are") }
-        or { "All crafts", ("Recipes you know and %d you'd have to learn first (greyed). Click to show only the ones you know."):format(unknownN) } } or nil }
+      tip = nil } or nil }   -- (the label says it: user 2026-12-18)
     if #entries == 0 then
       list[#list + 1] = { left = GREY .. ((knownOnly and hiddenN > 0) and "Nothing you know sells for more than its materials right now: Show all crafts lists what you could learn."
         or "Nothing you can make sells for more than its materials right now.") .. "|r" }
     else
       list[#list + 1] = { colhead = true, wide = true, left = "|cffffd100Craft|r",
         cols = { "|cffffd100Sells|r", "|cffffd100Materials|r", "|cffffd100Profit|r" },
-        tip = { "What makes money", "Sells: the cheapest Auction House listing now, for all a craft makes.", "Materials: at today's prices.",
-          "Profit: what it sells for after the 5% Auction House cut, less the materials.",
-          "Cooldown crafts can be made every few days; what their material makes that's worth more hangs under them." } }
+        tip = { "What makes money", "Sells: the cheapest AH listing now", "Profit: after the 5% AH cut, less materials",
+          GREY .. "Check how many are listed before making a stack.|r" } }
       local first = true
       for _, en in ipairs(entries) do
         for k, row in ipairs(en.rows) do
@@ -2027,14 +1996,14 @@ local function paintProfessions()
     end
   end
   -- ForeverDB's prices are credited, with its link, wherever they show (its terms; user 2026-12-05)
-  creditFs:SetText("Pattern and trainer prices: " .. FDB_CREDIT .. ".")
-  creditFs:SetShown(usedFDB == true)
+  creditFs:SetText(FDB_CREDIT)
+  creditFs:SetShown(true)   -- (always: the credit for every tooltip on the page, user 2026-12-18)
   setLines(list)
 end
 
 
 function PW:PaintProfessions()
-  if not (page and page:IsShown()) then return end
+  if not (page and page:IsShown()) or not PW.ProfsOn() then return end
   waitingNames = false
   paintProfessions()
 end
@@ -2062,6 +2031,7 @@ end
 local function ensure()
   local pf = G("ProfessionsFrame")
   if built or not pf then return built end
+  if not PW.ProfsOn() then return false end   -- (Professions turned off: no tab)
   built = true
   local api = tabsAPI()
   usingCore = api ~= nil
@@ -2369,6 +2339,19 @@ local function ensure()
   return built
 end
 PW.EnsureProfessionsTab = ensure
+-- Professions turned on: the tab made now if the window has loaded. Turned off: our own side tab and page hidden;
+-- ForeverCore's tab can't be taken away again, so that needs a /reload (PW.ProfsNeedReload; the settings say so)
+PW:OnHalves(function()
+  if PW.ProfsOn() then
+    PW.ProfsNeedReload = nil
+    if not built then ensure() end
+    if PW._profSideTab then PW._profSideTab:Show() end
+    return
+  end
+  if page and page:IsShown() then page:Hide() end
+  if PW._profSideTab then PW._profSideTab:Hide() end
+  PW.ProfsNeedReload = built and usingCore or nil
+end)
 
 -- the profession window is Blizzard's load-on-demand Blizzard_Professions
 PW:On("ADDON_LOADED", function(name) if name == "Blizzard_Professions" or name == "Pathway" then ensure() end end)
@@ -2389,9 +2372,14 @@ local function showPage()
 end
 local function professionLine()
   local first, firstCraft, want
-  local a, b, c, d, e = call(GetProfessions)
-  for _, idx in ipairs({ a, b, c, d, e }) do
-    local name, _, _, _, _, _, line = call(GetProfessionInfo, idx)
+  -- (one per slot, nil where a slot is empty: a numeric loop, not ipairs, which stopped at the first empty slot and
+  -- missed Cooking on a character with no main profession, and Fishing/Cooking behind the empty Archaeology slot;
+  -- user 2026-12-17)
+  local slots = { call(GetProfessions) }
+  for i = 1, 8 do
+    local idx = slots[i]
+    local name, line
+    if idx then local n, _, _, _, _, _, l = call(GetProfessionInfo, idx); name, line = n, l end
     if name and line then
       first = first or line
       if PW.RECIPES and PW.RECIPES[name] then firstCraft = firstCraft or line end
@@ -2401,6 +2389,11 @@ local function professionLine()
   return want or firstCraft or first
 end
 function PW:ShowProfessions()
+  if not PW.ProfsOn() then
+    PW:Print("Professions are turned off. Turn them on in Pathway's settings (/pw settings).")
+    if PW.Options then PW.Options.Open("main") end
+    return
+  end
   ensure()
   if showPage() then return end
   local line = professionLine()

@@ -9,8 +9,45 @@ _G.Pathway = PW
 
 -- data from Classic (QuestieDB, or ForeverDB's Classic fallback) rather than seen in WoW Forever: a small "i" beside it,
 -- and this line in its tooltip (user 2026-12-06: NPCs rarely move, so a place from Classic beats none, said briefly)
+-- where a tooltip opens (user 2026-12-18: the stat priorities' tooltip opened at the far right of the settings, as its
+-- hover area spans the row): beside a small owner (a button, an icon), at the mouse over a wide one (a row, a line).
+-- Every Pathway tooltip sets its owner through this (tests/run_tests.py checks no file anchors "ANCHOR_RIGHT" itself).
+PW.TIP_WIDE = 180
+-- edge (optional): a list's frame; the tooltip then sits beside that frame's edge, level with the row, and stays put
+-- (user 2026-12-18: the shopping list's tooltips followed the mouse); on the left when there's no room on the right
+function PW.TipOwner(owner, edge)
+  if edge and edge.GetRight and edge:GetRight() and owner and owner.GetRight and owner:GetRight() then
+    GameTooltip:SetOwner(owner, "ANCHOR_NONE")
+    GameTooltip:ClearAllPoints()
+    local sw = UIParent and UIParent.GetWidth and UIParent:GetWidth() or 0
+    if sw > 0 and edge:GetRight() + 320 > sw and edge.GetLeft and edge:GetLeft() then
+      GameTooltip:SetPoint("TOPRIGHT", owner, "TOPLEFT", edge:GetLeft() - (owner:GetLeft() or edge:GetLeft()) - 8, 0)
+    else
+      GameTooltip:SetPoint("TOPLEFT", owner, "TOPRIGHT", edge:GetRight() - owner:GetRight() + 8, 0)
+    end
+    return
+  end
+  local w = owner and owner.GetWidth and owner:GetWidth() or 0
+  GameTooltip:SetOwner(owner, (w > PW.TIP_WIDE) and "ANCHOR_CURSOR" or "ANCHOR_RIGHT")
+end
+-- the game's "Equipped" comparison beside a tooltip placed by TipOwner(owner, edge): on the far side of it, away from
+-- the list (user 2026-12-18 screenshot: the comparison sat over the shopping list). Call after Show and while hovered
+-- (the game places it a moment later).
+function PW.CompareAway(tt, edge)
+  if not (tt and edge and tt.GetLeft and tt:GetLeft() and edge.GetRight and edge:GetRight()) then return end
+  local right = tt:GetLeft() >= edge:GetRight() - 1
+  local prev = tt
+  for _, n in ipairs({ "ShoppingTooltip1", "ShoppingTooltip2" }) do
+    local c = rawget(_G, n)
+    if c and c.IsShown and c:IsShown() then
+      c:ClearAllPoints()
+      if right then c:SetPoint("TOPLEFT", prev, "TOPRIGHT", 0, -10) else c:SetPoint("TOPRIGHT", prev, "TOPLEFT", 0, -10) end
+      prev = c
+    end
+  end
+end
 PW.CLASSIC_ICON = "|TInterface\\COMMON\\help-i:14:14|t"
-PW.CLASSIC_NOTE = "|cff9d9d9d" .. PW.CLASSIC_ICON .. " From Classic data: should match Forever, not yet confirmed.|r"
+PW.CLASSIC_NOTE = "|cff9d9d9d" .. PW.CLASSIC_ICON .. " Classic data, may differ in Forever|r"
 
 function PW:Print(msg) DEFAULT_CHAT_FRAME:AddMessage("|cff6fbf73Pathway:|r " .. tostring(msg)) end
 
@@ -122,6 +159,24 @@ function PW.Background(fn, onDone, onFail)
   return runner
 end
 
+-- the two halves (user 2026-12-18: one player may want only upgrades, another only professions, some both). For every
+-- character; one always stays on; the AH scan runs while either is on. PW:OnHalves(fn) is told of a change.
+function PW.UpgradesOn() return not (PathwayDB and PathwayDB.upgradesOff) end
+function PW.ProfsOn() return not (PathwayDB and PathwayDB.profsOff) end
+local halvesFns = {}
+function PW:OnHalves(fn) halvesFns[#halvesFns + 1] = fn end
+-- key "upgrades" or "profs"; false if it would turn both off
+function PW.SetHalf(key, on)
+  PathwayDB = PathwayDB or {}
+  local up, pr = PW.UpgradesOn(), PW.ProfsOn()
+  if key == "upgrades" then up = on else pr = on end
+  if not (up or pr) then return false end
+  PathwayDB.upgradesOff = (not up) or nil
+  PathwayDB.profsOff = (not pr) or nil
+  for _, fn in ipairs(halvesFns) do pcall(fn) end
+  return true
+end
+
 SLASH_PATHWAY1 = "/pw"
 SLASH_PATHWAY2 = "/pathway"
 SlashCmdList.PATHWAY = function(msg)
@@ -136,18 +191,31 @@ SlashCmdList.PATHWAY = function(msg)
     -- Pathway's lines on every item's tooltip (user 2026-12-13), on by default
     PathwayDB.itemTips = PathwayDB.itemTips == false
     PW:Print("Pathway on item tooltips: " .. (PathwayDB.itemTips and "on" or "off") .. ". /pw tips again to switch.")
+  elseif msg == "tracker" then
+    -- the waypoint tracker (2026-12-18), on by default; shows while you have map pins
+    PW.Tracker.SetOn(not PW.Tracker.On())
+    PW:Print("waypoint tracker: " .. (PW.Tracker.On() and "on (it shows while you have map pins)" or "off") .. ". /pw tracker again to switch.")
   elseif msg == "talents" then
     local _, class = PW.call(UnitClass, "player")
     for _, t in ipairs(PW.Talents()) do PW:Print(("talents: %s %d points%s"):format(t.name, t.points, t.spec and " (specialisation)" or "")) end
     local b, why = PW:SuggestBuild(class)
+    -- (Careful Aim only for hunters: the one talent Pathway's scoring checks, and only in hunter builds)
     PW:Print("suggested build: " .. (b and b.name or "none") .. " (" .. tostring(why) .. ")"
-      .. "; Careful Aim: " .. (PW.HasTalent("Careful Aim") and "yes" or "no"))
+      .. (class == "HUNTER" and ("; Careful Aim: " .. (PW.HasTalent("Careful Aim") and "yes" or "no")) or ""))
     PathwayDB.talentReport = { at = time(), lines = PW.TalentReport() }
-    PW:Print("talent details saved; /reload so Claude can read them.")
-  elseif msg == "builds" or msg == "settings" then
-    PW:Toggle(1)
-  elseif msg == "window" or msg == "list" then
-    PW:Toggle(1)
+    PW:Print("talent details saved (dual spec and settings checks too); /reload so Claude can read them.")
+  elseif msg == "focustest" or msg == "focustest top" or msg == "focustest off" then
+    -- the talent banner's test (user 2026-12-18): pretend points in another tree
+    PW.FocusTest(msg:match("focustest (%a+)") or "on")
+  elseif msg == "builds" or msg == "settings" or msg == "window" or msg == "list" or msg == "options" then
+    PW:Toggle(1)   -- (Pathway's settings window; first setup until this character is set up)
+  elseif msg == "setup" then
+    PW:Setup()
+  elseif msg == "debug" then
+    -- the Advanced tab (reports, the Debug menu) in Pathway's settings window: tools for us, not players (user 2026-12-18)
+    local on = PathwayDB.debug ~= true
+    if PW.Options and PW.Options.SetDebug then PW.Options.SetDebug(on) else PathwayDB.debug = on or nil end
+    PW:Print("debug tools " .. (on and "on: an Advanced tab in Pathway's settings (/pw settings)." or "off.") .. " /pw debug again to switch.")
   elseif msg == "refresh" then
     PW:Print("looking for upgrades again (vendor and quest items may take about 20 seconds to load).")
     PW.RetryItems()
@@ -309,7 +377,7 @@ SlashCmdList.PATHWAY = function(msg)
     PW:Print(("cutoff: %d piece%s of text cut off (saved; /reload to save for Claude). The first few:"):format(#list, #list == 1 and "" or "s"))
     for i = 1, math.min(5, #list) do PW:Print("  " .. list[i].t) end
   elseif msg == "help" then
-    PW:Print("/pw: upgrades on your Character window. /pw settings: choose your builds. /pw prof: professions (the Pathway tab in the profession window). /pw window: the settings and professions window. /pw scan: scan the Auction House (stand at it). /pw shop: the shopping list (at the AH). /pw refresh: look for upgrades again now. /pw world: vendor and quest item report. /pw talents, /pw frames: what it reads. /pw cutoff: text cut off with ... (cutoff clear to start again).")
+    PW:Print("/pw: upgrades on your Character window. /pw settings: Pathway's settings (also in Esc > Options > AddOns > Pathway). /pw setup: first setup again. /pw prof: professions (the Pathway tab in the profession window). /pw scan: scan the Auction House (stand at it). /pw shop: the shopping list (at the AH). /pw tracker: the waypoint list on or off. /pw refresh: look for upgrades again now. /pw world: vendor and quest item report. /pw talents, /pw frames: what it reads. /pw cutoff: text cut off with ... (cutoff clear to start again).")
   else
     PW:OpenCharacterTab()
   end
