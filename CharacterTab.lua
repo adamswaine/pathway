@@ -539,7 +539,9 @@ function PW.UpgradeInfo(u, res, set, row)
   end
   if not u.now and (u.d.req or 0) > res.level then extra[#extra + 1] = RED .. "You can wear it at level " .. u.d.req .. ".|r" end
   if over then extra[#extra + 1] = RED .. "More than your budget (" .. money(res.money) .. ").|r" end
-  local ok = u.now and u.price <= res.money
+  local skill = PW.WeaponSkillLine(u.d and u.d.classID, u.d and u.d.subID)
+  if skill then extra[#extra + 1] = skill end
+  local ok = u.now and u.price <= res.money and not skill
   return { price = p, needLvl = needLvl, ok = ok, tier = PW.W.tier(u), lines = PW.W.tierLines(u, set, row.worn, row.where, ok, extra) }
 end
 
@@ -2306,6 +2308,7 @@ local function paintTab()
   pane.focus:Paint(not expandedNow and focusQ or nil)
   empty.head:SetText(message or ""); empty.body:SetText(body or ""); empty.btn:SetShown(withButton == true)
   empty:SetShown(message ~= nil and not focusQ)
+  PW.W.busy(pane, message == nil and PW.UpgradesSettling())
   title:SetShown(message == nil); now:SetShown(message == nil)
   note:SetShown(message == nil)
   -- which slots have an upgrade, and the best one for each (affordable now first): its gain on the slot itself and

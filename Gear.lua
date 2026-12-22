@@ -169,6 +169,30 @@ function PW.ReqsSignature()
   return table.concat(out, "")
 end
 
+-- a weapon your class can use but you haven't trained (user 2026-12-19: a friend was offered one he couldn't equip; he
+-- liked seeing it, so it's shown with a warning). Each weapon type is a spell a weapon master teaches (Classic's spell
+-- ids). Only said when you know at least one of them, so a client where these ids differ never warns about everything.
+local WEAPON_SKILL = { [0] = { 196, "One-Handed Axes" }, [1] = { 197, "Two-Handed Axes" }, [2] = { 264, "Bows" },
+  [3] = { 266, "Guns" }, [4] = { 198, "One-Handed Maces" }, [5] = { 199, "Two-Handed Maces" }, [6] = { 200, "Polearms" },
+  [7] = { 201, "One-Handed Swords" }, [8] = { 202, "Two-Handed Swords" }, [10] = { 227, "Staves" },
+  [13] = { 15590, "Fist Weapons" }, [15] = { 1180, "Daggers" }, [16] = { 2567, "Thrown" }, [18] = { 5011, "Crossbows" },
+  [19] = { 5009, "Wands" } }
+PW.WEAPON_SKILL = WEAPON_SKILL
+function PW.WeaponSkillMissing(classID, subID)
+  local w = classID == 2 and WEAPON_SKILL[subID]
+  if not w or type(IsPlayerSpell) ~= "function" then return nil end
+  if call(IsPlayerSpell, w[1]) then return nil end
+  for _, o in pairs(WEAPON_SKILL) do
+    if call(IsPlayerSpell, o[1]) then return w[2] end   -- the check works here, and this one isn't known
+  end
+  return nil
+end
+-- the warning line, the same everywhere an item's tooltip shows Pathway's lines
+function PW.WeaponSkillLine(classID, subID)
+  local skill = PW.WeaponSkillMissing(classID, subID)
+  return skill and ("|cffff4040You haven't learned " .. skill .. ": a weapon master trains it.|r") or nil
+end
+
 -- can this class wear it? (armour type by level, weapon types, shields, held items, relics; cloaks for everyone)
 local function usable(gear, class, group, classID, subID, level)
   if not group then return false end
@@ -642,6 +666,111 @@ local function usableListings(scan, gear, class, level, step)
   return groups
 end
 
+-- What you own, and the best of it for a build: one place for the Upgrades list and for item tooltips (user 2026-12-22:
+-- a hunter's tooltip measured boots against the pair worn at level 24, three levels and a new pair ago).
+-- can you wear it: class line, profession line, reputation and rank
+local function wearableBy(d, key, className, profs)
+  if d.classes and className and not d.classes:find(className, 1, true) then return false end
+  if d.needs and (profs[d.needs[1]] or 0) < d.needs[2] then return false end
+  return PW.MeetsReqs(d, key or rawget(d, "_k") or (d.link and PW.keyOf(d.link)))
+end
+-- everything you own that you could wear now: worn, in your bags, in your bank (as last seen). Each set is compared
+-- with the best of these for it, not with what you happen to wear (2026-12-05, user: wearing the AoE legs, the
+-- Dungeon set was offered legs worse than the Dungeon pair in the bags). Also how many the game hasn't loaded yet.
+local function ownedNow(gear, class, level, className, profs)
+  local owned, waiting = {}, 0
+  for slot = 1, 18 do
+    local link = call(GetInventoryItemLink, "player", slot)
+    if link then
+      local d = PW.ItemDetails(PW.keyOf(link), link)
+      if d == nil then waiting = waiting + 1
+      elseif d and d.group then owned[#owned + 1] = { d = d, where = "worn", slot = slot } end
+    end
+  end
+  for _, o in ipairs(PW.OwnedGear and PW.OwnedGear() or {}) do
+    local d = PW.ItemDetails(PW.keyOf(o.link), o.link)
+    if d == nil then waiting = waiting + 1
+    elseif d and d.group and d.req <= level and wearableBy(d, nil, className, profs) and usable(gear, class, d.group, d.classID, d.subID, level) then
+      owned[#owned + 1] = { d = d, where = o.where }
+    end
+  end
+  return owned, waiting
+end
+-- the best of it for one build's weights: top(group, i), the weapon setup, and the whole gear's score
+local function ownedBest(owned, w, hasOffhand)
+  -- best first, per row ("onehand" and "twohand" kept apart for the weapons row)
+  local mine, B = {}, {}
+  for _, o in ipairs(owned) do
+    local g = o.d.group
+    mine[g] = mine[g] or {}
+    table.insert(mine[g], { score = score(o.d.stats, w, g), o = o })
+  end
+  for _, l in pairs(mine) do table.sort(l, function(a, b) return a.score > b.score end) end
+  function B.top(g, i) local l = mine[g]; return l and l[i or 1] end
+  -- weapons: the better of your best two-hander and your best one-hander (with your best off hand, if you use one)
+  B.oh = hasOffhand and B.top("offhand") or nil
+  B.best1, B.best2 = B.top("onehand"), B.top("twohand")
+  local setup1 = (B.best1 and B.best1.score or 0) + (B.oh and B.oh.score or 0)
+  B.twoHand = B.best2 and B.best2.score > setup1
+  B.setup = B.twoHand and B.best2.score or setup1
+  -- the whole gear's score for this build: an upgrade's size is its share of it (2026-12-04, user: "+12 vs +10"
+  -- meant nothing at a glance; a share reads the same at any level and for any class)
+  B.total = math.max(0, B.setup)
+  for g, l in pairs(mine) do
+    if g ~= "onehand" and g ~= "twohand" and g ~= "offhand" then
+      local n = (g == "ring" or g == "trinket") and 2 or 1
+      for i = 1, math.min(n, #l) do B.total = B.total + math.max(0, l[i].score) end
+    end
+  end
+  return B
+end
+-- a pair's best two and their slots: each stays in the slot it's worn in; the other takes the free one
+local function pairSlots(B, g)
+  local slots = GROUP_SLOTS[g]
+  local a, b = B.top(g, 1), B.top(g, 2)
+  local function wornSlotOf(x) return x and x.o.where == "worn" and x.o.slot or nil end
+  local sa, sb = wornSlotOf(a), wornSlotOf(b)
+  if not sa then sa = (sb == slots[1]) and slots[2] or slots[1] end
+  if b and (not sb or sb == sa) then sb = (sa == slots[1]) and slots[2] or slots[1] end
+  return a, sa, b, sb
+end
+-- what an upgrade in a row replaces, your best for it (rings/trinkets: what your best two put in this slot; an empty
+-- one has nothing to beat): its score, the item, the slot, where it is
+local function rowNow(rd, B)
+  local g = rd.g
+  if g == "weapons" then
+    local b = B.twoHand and B.best2 or B.best1
+    return B.setup, b and b.o.d, 16, b and b.o.where
+  elseif rd.slot then
+    local a, sa, b, sb = pairSlots(B, g)
+    local here = (a and sa == rd.slot and a) or (b and sb == rd.slot and b) or nil
+    return here and here.score or 0, here and here.o.d, rd.slot, here and here.o.where
+  end
+  local a = B.top(g, 1)
+  return a and a.score or 0, a and a.o.d, GROUP_SLOTS[g][1], a and a.o.where
+end
+-- the gear you have now, as one string: a list worked out with other gear (or at another level) is out of date.
+-- By item, not by link: a link carries your level. Kept until your gear, bags, bank or level change.
+local gearSig
+local function gearNow()
+  if gearSig then return gearSig end
+  local parts = { tostring(call(UnitLevel, "player") or 1) }
+  for slot = 1, 18 do
+    local link = call(GetInventoryItemLink, "player", slot)
+    parts[#parts + 1] = link and PW.keyOf(link) or "-"
+  end
+  local own = {}
+  for _, o in ipairs(PW.OwnedGear and PW.OwnedGear() or {}) do own[#own + 1] = o.where .. tostring(PW.keyOf(o.link)) end
+  table.sort(own)
+  gearSig = table.concat(parts, "|") .. "|" .. table.concat(own, ",")
+  return gearSig
+end
+local liveSets = {}   -- [set] = the set as your gear is now (see setNow)
+local function gearMoved() gearSig = nil; liveSets = {} end
+for _, ev in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "BAG_UPDATE_DELAYED", "PLAYER_LEVEL_UP", "BANKFRAME_OPENED", "PLAYERBANKSLOTS_CHANGED", "UPDATE_FACTION", "SKILL_LINES_CHANGED" }) do
+  PW:On(ev, gearMoved)
+end
+
 local running, again = false, false
 -- everything the advice depends on, as one string: when it hasn't changed, the last result is reused (2026-12-04:
 -- opening the Upgrades tab used to re-score every Auction House item each time, which lagged)
@@ -719,7 +848,10 @@ function PW:Recompute(force)
     -- not when it was saved while vendor or quest items were still loading. Items that never loaded get another go
     -- when something changes or with /pw refresh, not on every reload (2026-12-04: that lagged each reload ~15 s)
     local incomplete = type(saved) == "table" and (saved.worldPending or 0) > 0
-    if type(saved) == "table" and saved.key == key and not incomplete then PW.result, last = saved, saved end
+    if type(saved) == "table" and saved.key == key and not incomplete then
+      PW.result, last = saved, saved
+      PW.settledAt = saved.priceAt   -- (a finished list from before the reload: nothing to wait for)
+    end
     -- shown while the new one is worked out (even an incomplete one is better than an empty panel)
     if type(saved) == "table" and saved.class == class and not PW.lastDone then PW.lastDone = saved end
   end
@@ -736,19 +868,18 @@ function PW:Recompute(force)
   local started = clock()
   local gear = PW:ClassGear(class)
   local res = { key = key, class = class, level = level, money = money, pending = 0, sets = {}, working = true,
+    priceAt = PW:PriceAge(), startedAt = GetTime and GetTime() or 0,
     rangedName = gear.rangedName, needBuild = #builds == 0, hasOffhand = gear.shield or gear.holdable }
   PW.result = res
+  -- (the grey "working out upgrades" cover gives up after a minute and a half: a repaint then, if nothing else came)
+  if C_Timer and C_Timer.After then C_Timer.After(91, function() if PW.result == res then PW:Changed() end end) end
   if #builds == 0 then
     res.working, running = false, false
     PW:Changed()
     return
   end
 
-  local function wearable(d, key)
-    if d.classes and className and not d.classes:find(className, 1, true) then return false end
-    if d.needs and (profs[d.needs[1]] or 0) < d.needs[2] then return false end
-    return PW.MeetsReqs(d, key or rawget(d, "_k") or (d.link and PW.keyOf(d.link)))
-  end
+  local function wearable(d, key) return wearableBy(d, key, className, profs) end
 
   -- per part: wall time, frames it was spread over, Lua memory allocated (garbage the game has to collect)
   local phases, mark = {}, nil
@@ -782,26 +913,9 @@ function PW:Recompute(force)
     local scan = PW:PriceData(coroutine.yield)
     mark("ah")
     res.scanAt, res.source = scan and scan.at, scan and scan.source
-    local worn = {}
-    for slot = 1, 18 do
-      local link = call(GetInventoryItemLink, "player", slot)
-      if link then
-        local d = PW.ItemDetails(PW.keyOf(link), link)
-        if d then worn[slot] = d elseif d == nil then res.pending = res.pending + 1 end
-      end
-    end
-    -- everything you own that you could wear now: worn, in your bags, in your bank (as last seen). Each set is compared
-    -- with the best of these for it, not with what you happen to wear (2026-12-05, user: wearing the AoE legs, the
-    -- Dungeon set was offered legs worse than the Dungeon pair in the bags)
-    local owned = {}
-    for slot, d in pairs(worn) do if d.group then owned[#owned + 1] = { d = d, where = "worn", slot = slot } end end
-    for _, o in ipairs(PW.OwnedGear and PW.OwnedGear() or {}) do
-      local d = PW.ItemDetails(PW.keyOf(o.link), o.link)
-      if d == nil then res.pending = res.pending + 1
-      elseif d and d.group and d.req <= level and wearable(d) and usable(gear, class, d.group, d.classID, d.subID, level) then
-        owned[#owned + 1] = { d = d, where = o.where }
-      end
-    end
+    res.gearSig = gearNow()   -- (the gear this list is for: item tooltips check it)
+    local owned, waiting = ownedNow(gear, class, level, className, profs)
+    res.pending = res.pending + waiting
     -- candidates by advice row (one- and two-handers share the weapons row), filtered cheaply first by slot,
     -- armour/weapon type and level
     local cands = {}
@@ -907,33 +1021,10 @@ function PW:Recompute(force)
     mark("score")
     for _, set in ipairs(builds) do
       local w = set.w
-      -- what you own for this set, best first, per row ("onehand" and "twohand" kept apart for the weapons row)
-      local mine = {}
-      for _, o in ipairs(owned) do
-        local g = o.d.group
-        mine[g] = mine[g] or {}
-        table.insert(mine[g], { score = score(o.d.stats, w, g), o = o })
-      end
-      for _, l in pairs(mine) do table.sort(l, function(a, b) return a.score > b.score end) end
-      local function top(g, i) local l = mine[g]; return l and l[i or 1] end
-      -- weapons: the better of your best two-hander and your best one-hander (with your best off hand, if you use one)
-      local oh = res.hasOffhand and top("offhand") or nil
-      local best1, best2 = top("onehand"), top("twohand")
-      local setup1 = best1 and (best1.score + (oh and oh.score or 0)) or (oh and oh.score or 0)
-      local twoHandSetup = best2 and best2.score > setup1
-      local setup = twoHandSetup and best2.score or setup1
-      -- the whole gear's score for this build: an upgrade's size is its share of it (2026-12-04, user: "+12 vs +10"
-      -- meant nothing at a glance; a share reads the same at any level and for any class). A floor so a fresh
-      -- character with almost nothing owned doesn't turn every item into a huge upgrade.
-      local total = math.max(0, setup)
-      for g, l in pairs(mine) do
-        if g ~= "onehand" and g ~= "twohand" and g ~= "offhand" then
-          local n = (g == "ring" or g == "trinket") and 2 or 1
-          for i = 1, math.min(n, #l) do total = total + math.max(0, l[i].score) end
-        end
-      end
+      local B = ownedBest(owned, w, res.hasOffhand)
+      local top, oh, best1, best2, twoHandSetup, total = B.top, B.oh, B.best1, B.best2, B.twoHand, B.total
+      -- (a floor, so a fresh character with almost nothing owned doesn't turn every item into a huge upgrade)
       local whole = math.max(total, 20)
-      local function wornSlotOf(o) return o and o.where == "worn" and o.slot or nil end
       -- the best gear you own for this build, slot by slot: what the Upgrades tab dresses you in (user 2026-12-05:
       -- wearing a fishing pole, the tab should show your best weapon from the bags instead). { d, where } or
       -- { empty = true } (an off hand your best two-hander leaves empty)
@@ -947,12 +1038,7 @@ function PW:Recompute(force)
         elseif g == "offhand" then
           if oh and not twoHandSetup then bestOwned[17] = { d = oh.o.d, where = oh.o.where } end
         elseif #slots == 2 then
-          local a, b = top(g, 1), top(g, 2)
-          -- each stays in the slot it's worn in; the other takes the free one
-          local sa = wornSlotOf(a and a.o)
-          local sb = wornSlotOf(b and b.o)
-          if not sa then sa = (sb == slots[1]) and slots[2] or slots[1] end
-          if b and (not sb or sb == sa) then sb = (sa == slots[1]) and slots[2] or slots[1] end
+          local a, sa, b, sb = pairSlots(B, g)
           if a then bestOwned[sa] = { d = a.o.d, where = a.o.where } end
           if b then bestOwned[sb] = { d = b.o.d, where = b.o.where } end
         else
@@ -1005,28 +1091,7 @@ function PW:Recompute(force)
       for _, rd in ipairs(ROWS) do
         local g = rd.g
         if g ~= "offhand" or (res.hasOffhand and not twoHandSetup) then
-          -- what an upgrade replaces: your best for the slot (rings/trinkets: what your best two put in this one)
-          local cur, curItem, curSlot, curWhere = 0, nil, nil, nil
-          local slots = GROUP_SLOTS[g]
-          if g == "weapons" then
-            local b = twoHandSetup and best2 or best1
-            cur, curItem, curWhere, curSlot = setup, b and b.o.d, b and b.o.where, 16
-          elseif rd.slot then
-            -- placed as the Upgrades tab dresses you (bestOwned): each stays in the slot it's worn in, the other
-            -- takes the free one; an empty slot has nothing to beat
-            local a, b = top(g, 1), top(g, 2)
-            local sa = wornSlotOf(a and a.o)
-            local sb = wornSlotOf(b and b.o)
-            if not sa then sa = (sb == slots[1]) and slots[2] or slots[1] end
-            if b and (not sb or sb == sa) then sb = (sa == slots[1]) and slots[2] or slots[1] end
-            local here = (a and sa == rd.slot and a) or (b and sb == rd.slot and b) or nil
-            if here then cur, curItem, curWhere = here.score, here.o.d, here.o.where end
-            curSlot = rd.slot
-          else
-            local a = top(g, 1)
-            if a then cur, curItem, curWhere = a.score, a.o.d, a.o.where end
-            curSlot = slots[1]
-          end
+          local cur, curItem, curSlot, curWhere = rowNow(rd, B)
           local ups, seen = {}, {}
           for _, c in ipairs(cands[g] or {}) do
             step()
@@ -1094,6 +1159,10 @@ function PW:Recompute(force)
       worldWaiting = res.worldPending or 0, reads = (PW.detailReads or 0) - reads0 })
     while #log > 5 do table.remove(log) end
     PathwayDB.perfLog = log
+    -- settled: nothing still loading that a retry would add (the views stop showing "working out upgrades")
+    if not again and ((res.pending or 0) == 0 or ((res.retries or 0) >= 3 and not loader.running)) then
+      PW.settledAt = res.priceAt
+    end
     PW:Changed()
     if again then again = false; PW:Recompute()
     -- items waiting on the item loader don't need a retry every 3 seconds: the loader asks for one when it is done
@@ -1109,6 +1178,16 @@ function PW:Recompute(force)
     res.working, res.failed, running, again = false, true, false, false
     PW:Changed()
   end)
+end
+
+-- after a scan, the list is worked out again and items still loading from the game come in over a few retries, so
+-- rows move about for a while (user 2026-12-19: "the items were changing around"). True until the first list for these
+-- prices has settled; a later change (gear swapped) shows the last list as before. A minute and a half at most.
+function PW.UpgradesSettling()
+  local r = PW.result
+  if not (r and r.priceAt) or r.priceAt == PW.settledAt then return false end
+  if GetTime and r.startedAt and GetTime() - r.startedAt > 90 then return false end
+  return true
 end
 
 -- gear, level or talents changed: work it out again if the upgrades are on screen (the window or the Character
@@ -1127,7 +1206,8 @@ end)
 -- Pathway on every item's tooltip (user 2026-12-13: "similar to how the BiS addon does it": in the bags, the bank,
 -- a vendor, loot or a link, whether the item is better for each build you've set up, without opening Upgrades).
 -- Measured against the last worked-out list (PW.result): each build's weights, the best you own for that slot and
--- the whole gear's score, the same sums as the Upgrades rows. Nothing new is worked out on hover.
+-- the whole gear's score, the same sums as the Upgrades rows. If your gear or level changed since that list (it is only
+-- worked out again while Upgrades is open), what you own is scored again here, once per change (setNow).
 ---------------------------------------------------------------------------
 -- one item against every build: { title, gain, pct, over, vs, ok, why } per build, or nil, why
 -- the list to measure against: this session's, else the last one worked out or saved for this character (2026-12-13:
@@ -1138,6 +1218,26 @@ local function tipResult(class)
   if good(PW.lastDone) then return PW.lastDone end
   local cd = PW.CharData and PW:CharData()
   if cd and good(cd.upgrades) then return cd.upgrades end
+end
+-- a list's set with your gear as it is now: the set itself while the list is for this gear, else its weights with the
+-- rows, off hand and total worked out again (user 2026-12-22). The set as it was while an item is still loading.
+local function setNow(res, st, class, level)
+  if type(st.w) ~= "table" or not res.key or res.gearSig == gearNow() then return st end
+  local live = liveSets[st]
+  if live then return live end
+  local gear = PW:ClassGear(class)
+  local owned, waiting = ownedNow(gear, class, level, (call(UnitClass, "player")), myProfessions())
+  if waiting > 0 then return st end
+  local B = ownedBest(owned, st.w, gear.shield or gear.holdable)
+  live = { title = st.title, w = st.w, total = B.total, oh = B.oh and B.oh.score or 0, rows = {} }
+  for _, rd in ipairs(ROWS) do
+    if rd.g ~= "offhand" or ((gear.shield or gear.holdable) and not B.twoHand) then
+      local cur, item, slot, where = rowNow(rd, B)
+      live.rows[#live.rows + 1] = { group = rd.key, worn = item, where = where, slot = slot, score = cur }
+    end
+  end
+  liveSets[st] = live
+  return live
 end
 local equippedScore
 -- what you're wearing in a row's slot(s), scored for a build: (score, name), or nil when an item there isn't loaded.
@@ -1193,7 +1293,8 @@ function PW.TipEval(link)
   if not why and (d.req or 0) > level then why = "from level " .. d.req end
   local rowG = (d.group == "onehand" or d.group == "twohand") and "weapons" or d.group
   local out = {}
-  for _, st in ipairs(res.sets) do
+  for _, was in ipairs(res.sets) do
+    local st = setNow(res, was, class, level)
     local w = st.w
     if type(w) == "table" then
       local mine = score(d.stats or {}, w, d.group)
@@ -1249,6 +1350,8 @@ function PW.TipLines(link)
   table.sort(list, function(a, b) return a.gain > b.gain end)
   local W = PW.W
   local lines = { { "|TInterface\\AddOns\\Pathway\\Media\\Pathway:14:14|t |cffffd100Pathway|r", "" } }
+  local _, _, _, _, _, classID, subID = call(C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant, link)
+  lines[#lines + 1] = PW.WeaponSkillLine(classID, subID)
   local worse = {}
   for _, e in ipairs(list) do
     if e.gain > 0.5 and not e.same then

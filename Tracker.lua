@@ -75,6 +75,9 @@ local function npcPlace(name)
     npcAt = {}
     for _, e in pairs(PW.FDB and PW.FDB.QCHAIN or {}) do
       if e.g and e.m and not npcAt[e.g] then npcAt[e.g] = { map = e.m, x = e.x, y = e.y, zone = e.z, classic = e.cp } end
+      for _, a in ipairs(e.alt or {}) do   -- (the other side's giver of a quest both sides do)
+        if a[2] and not npcAt[a[2]] then npcAt[a[2]] = { map = a[3], x = a[4], y = a[5], zone = a[6], classic = a[7] } end
+      end
     end
   end
   return npcAt[name]

@@ -285,20 +285,12 @@ for _, ev in ipairs({ "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BRO
   PW:On(ev, function() if #list() > 0 then pcall(learnKeys) end end)
 end
 
-function Shop.Search(it)
-  local ah = rawget(_G, "AuctionHouseFrame")
-  if not (ah and ah:IsShown()) then return false end
-  lookup = nil
-  local ok = textSearch(searchName(it.e))
-  Shop.lastSearched = it.e.key
-  return ok
-end
-
--- the one search for everything still to buy, by item key (gear by the key it was found under)
+-- by item key: exactly those items (gear by the key it was found under), never every item whose name contains
+-- the word; nil when the client can't, so the caller types the name instead
 local function keySearch(todo)
   local ah = rawget(_G, "AuctionHouseFrame")
   local AH = rawget(_G, "C_AuctionHouse")
-  if not (AH and AH.SearchForItemKeys and AH.MakeItemKey) then return Shop.Search(todo[1]) and 1 or nil end
+  if not (AH and AH.SearchForItemKeys and AH.MakeItemKey) then return nil end
   local keys, seen = {}, {}
   for _, it in ipairs(todo) do
     local e, k = it.e, nil
@@ -314,9 +306,23 @@ local function keySearch(todo)
   local sorts = {}
   local E = rawget(_G, "Enum")
   if E and E.AuctionHouseSortOrder then sorts = { { sortOrder = E.AuctionHouseSortOrder.Price, reverseSort = false } } end
-  if not pcall(AH.SearchForItemKeys, keys, sorts) then return Shop.Search(todo[1]) and 1 or nil end
+  if not pcall(AH.SearchForItemKeys, keys, sorts) then return nil end
   Shop.lastSearched = nil
   return #keys
+end
+
+-- one item: by its item key, so "Runecloth" finds Runecloth and not every Runecloth Belt, Bag and Bolt (user
+-- 2026-12-19); typed by name only for suffix gear not yet found once (its key comes back from that search)
+function Shop.Search(it)
+  local ah = rawget(_G, "AuctionHouseFrame")
+  if not (ah and ah:IsShown()) then return false end
+  lookup = nil
+  if it.e.itemKey or not isSuffixGear(it.e) then
+    if keySearch({ it }) then Shop.lastSearched = it.e.key return true end
+  end
+  local ok = textSearch(searchName(it.e))
+  Shop.lastSearched = it.e.key
+  return ok
 end
 
 -- suffix gear not yet found once is looked up by name first, one at a time (a few seconds each at most), then the
@@ -335,7 +341,8 @@ function Shop.ContinueSearchAll()
     end)
   else
     lookup, Shop.status = nil, nil
-    keySearch(Shop.ToBuy())
+    local todo = Shop.ToBuy()
+    if not keySearch(todo) and todo[1] then Shop.Search(todo[1]) end
   end
   Shop.Refresh()
 end
@@ -347,7 +354,7 @@ function Shop.SearchAll()
   if #todo == 0 then return nil end
   local queue = {}
   for _, it in ipairs(todo) do if isSuffixGear(it.e) and not it.e.itemKey and it.e.name then queue[#queue + 1] = it.e end end
-  if #queue == 0 then lookup = nil return keySearch(todo) end
+  if #queue == 0 then lookup = nil return keySearch(todo) or (Shop.Search(todo[1]) and 1 or nil) end
   lookup = { queue = queue }
   C_Timer.After(0, function() Shop.ContinueSearchAll() end)
   return #todo

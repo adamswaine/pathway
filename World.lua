@@ -257,10 +257,32 @@ end
 W.CHAIN_MAX = 120   -- (a guard against loops: the longest chain in the data, the Skyborne starting quests to "Exploring the Alliance", is about 60)
 -- one step: { id, name, level, req, side, giver, map, x, y, zone, classic, fromItem, fromItemName, inst, obj, ender,
 -- active (only needs to be in your log), inLog, ready (nothing left before it) }
+-- a quest both sides do, with a giver for each (user 2026-12-19: an Alliance hunter was sent to Owen Thadd in
+-- Undercity for Truthseeker's Bow; the Alliance's giver is Garion Wendell in Stormwind): your side's giver and place,
+-- and who takes it in (the hand-in ForeverDB saw may be the other side's giver). Every quest's giver goes through here.
+function W.SideGiver(e)
+  local g, m, x, y, z, cp, en = e.g, e.m, e.x, e.y, e.z, e.cp, e.en
+  local fac = call(UnitFactionGroup, "player")
+  local me = fac == "Alliance" and "A" or (fac == "Horde" and "H") or nil
+  if e.gs and e.alt and me and e.gs ~= me then
+    for _, a in ipairs(e.alt) do
+      if a[1] == me then
+        if en == a[2] or en == nil then en = nil elseif en == g then en = a[2] end
+        g, m, x, y, z, cp = a[2], a[3], a[4], a[5], a[6], a[7]
+        break
+      end
+    end
+  elseif e.gs and e.alt and me == e.gs and en then
+    for _, a in ipairs(e.alt) do if en == a[2] then en = nil end end   -- (your giver takes it back)
+  end
+  return g, m, x, y, z, cp, en
+end
+
 local function fdbStep(id, e)
-  return { id = id, name = e.n or ("Quest " .. id), level = e.l, req = e.r or 0, side = e.s, giver = e.g, map = e.m, x = e.x,
-    y = e.y, zone = e.z or (e.m and mapName(e.m)), classic = e.cp, fromItem = e.fi, fromItemName = e.fin, inst = e.inst,
-    obj = e.o, ender = e.en, inLog = inLog(id) }
+  local g, m, x, y, z, cp, en = W.SideGiver(e)
+  return { id = id, name = e.n or ("Quest " .. id), level = e.l, req = e.r or 0, side = e.s, giver = g, map = m, x = x,
+    y = y, zone = z or (m and mapName(m)), classic = cp, fromItem = e.fi, fromItemName = e.fin, inst = e.inst,
+    obj = e.o, ender = en, inLog = inLog(id) }
 end
 local function questieLinks(Q, q)
   local single = get(Q, q, "preQuestSingle")
@@ -445,8 +467,9 @@ local function fdbQuestSource(qid, m)
     end
     steps = #first
   end
+  local g, m, x, y, z, cp = W.SideGiver(q)
   return { kind = "quest", quest = qid, name = q.n, level = q.l, req = q.r or 0, inLog = inLog(qid), before = first, steps = steps,
-    giver = q.g, map = q.m, x = q.x, y = q.y, zone = q.z or mapName(q.m), classicPlace = q.cp, fromItem = q.fi,
+    giver = g, map = m, x = x, y = y, zone = z or mapName(m), classicPlace = cp, fromItem = q.fi,
     rep = q.rep, fdb = true }
 end
 

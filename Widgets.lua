@@ -296,6 +296,30 @@ local function bar(frac, r, g, b)
   return seg(fill, r, g, b) .. seg(W_ - fill, 60, 60, 60)
 end
 W.tooltipBar = bar
+-- a grey cover over a view while Pathway works out upgrades after a scan (user 2026-12-19: rows moved about as the
+-- list settled): the view shows through, dimmed, clicks wait, and one line says why. Same in the panel and the
+-- expanded view.
+W.BUSY_TEXT = "Pathway is working out upgrades from your recent scan..."
+function W.busy(parent, on)
+  if not parent then return end
+  local c = parent.pwBusy
+  if not c then
+    if not on then return end
+    c = CreateFrame("Frame", nil, parent)
+    c:SetAllPoints(parent)
+    if c.SetFrameLevel and parent.GetFrameLevel then c:SetFrameLevel((parent:GetFrameLevel() or 0) + 50) end
+    if c.EnableMouse then c:EnableMouse(true) end
+    c.shade = c:CreateTexture(nil, "BACKGROUND")
+    c.shade:SetAllPoints(c)
+    c.shade:SetColorTexture(0, 0, 0, 0.6)
+    c.text = c:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    c.text:SetPoint("CENTER", c, "CENTER", 0, 0)
+    c.text:SetWidth(220)
+    c.text:SetText(W.BUSY_TEXT)
+    parent.pwBusy = c
+  end
+  c:SetShown(on == true)
+end
 -- extra: lines about where to get it (user 2026-12-07: the row says only the price; the rest is in the tooltip), put
 -- between the size line and the bar so they sit inside the block
 function W.tierLines(u, set, worn, where, now, extra)

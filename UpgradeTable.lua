@@ -507,6 +507,7 @@ function T.Paint(res, set, message, focusQ)
   if not frame then build() end
   if frame.SetScale and frame:GetScale() ~= fitScale then frame:SetScale(fitScale) end
   frame:Show()
+  W.busy(frame, message == nil and PW.UpgradesSettling())
   local cols = columns()
   local width = SLOT_W + WORN_W + #cols * (CELL_W + GAP)
   frame:SetWidth(LEFT * 2 + width)

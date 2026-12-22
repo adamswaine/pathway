@@ -1731,17 +1731,31 @@ local function paintProfessions()
             onClick = function() PW.ToggleRouteStep(items, p.name, what) end,
             tip = nil } or nil }   -- (the label says it: user 2026-12-18)
         firstStep = false
-        for _, it in ipairs(items) do
+        for _, it in ipairs(PW.ShoppingRows(items)) do
           -- Qty is what's still to buy, what you have taken off; what you have is in the tooltip (user 2026-12-06: "it's a
-          -- shopping list, so it should only show what is needed to buy")
+          -- shopping list, so it should only show what is needed to buy"). What the recipe takes, by name: a bolt you'd
+          -- make from cloth is the bolt's row, the cloth in its tooltip (user 2026-12-19: "Runecloth x160" for 8 cloaks
+          -- of 4 bolts read as 20 cloth a cloak)
           local nm = nameOf(it.id)
           local toBuy = math.ceil(it.qty)
+          local f = it.from
+          local covered = f and math.ceil(f.buy) <= 0 or (not f and toBuy <= 0)
           list[#list + 1] = { icon = itemIcon(it.id), indent = 14, left = nm, shop = true,
-            cols = toBuy > 0 and { "x" .. toBuy, it.cost and money(it.cost) or (GREY .. "none listed|r"), "", "", "" }
+            cols = (toBuy > 0 and not covered) and { "x" .. toBuy, it.cost and money(it.cost) or (GREY .. "none listed|r"), "", "", "" }
+              or (toBuy > 0 and { "x" .. toBuy, GREEN .. "covered|r", "", "", "" })
               or { GREY .. "-|r", GREEN .. "covered|r", "", "", "" },
             tip = (function()
-              local t = { nm, { "Needed", tostring(toBuy + (it.have or 0)) }, { "You have", tostring(it.have or 0) .. GREY .. " (bags, bank, mail)|r" },
-                { "Each", it.unit and money(it.unit) or (it.how == "not on the AH" and "none on the AH" or "-") } }
+              local t = { nm, { "Needed", tostring(toBuy + (it.have or 0)) }, { "You have", tostring(it.have or 0) .. GREY .. " (bags, bank, mail)|r" } }
+              if f then
+                local fn = nameOf(f.id)
+                t[#t + 1] = { "Make from", ("%d %s"):format(f.qty, fn) }
+                t[#t + 1] = { fn .. " to buy", tostring(math.ceil(f.buy)) }
+                t[#t + 1] = { fn .. " you have", tostring(math.floor(f.have + 0.5)) }
+                t[#t + 1] = { fn .. " each", f.unit and money(f.unit) or "none on the AH" }
+                t[#t + 1] = GREY .. "Making them is cheaper than buying " .. nm .. ". The list buys the " .. fn .. ".|r"
+              else
+                t[#t + 1] = { "Each", it.unit and money(it.unit) or (it.how == "not on the AH" and "none on the AH" or "-") }
+              end
               if madeAt[it.id] and it.qty > 0 then
                 t[#t + 1] = "The " .. madeAt[it.id] .. " step makes some"
               end

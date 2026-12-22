@@ -1021,48 +1021,98 @@ function PW.RouteShopping(segs, prof, market, used)
   -- what you already have (bags, and the bank once you've opened it this session) comes off first; intermediates
   -- cheaper to make than buy become their raw material (bolts -> cloth), added to what's there
   -- (bought and still in the mailbox counts too: user 2026-12-06, so a step doesn't ask you to buy it again)
+  local taken = {}   -- what this call has already counted from your stock
   local function owned(id)
     local mail = PW.Shop and PW.Shop.InMail and PW.Shop.InMail(id) or 0
-    return math.max(0, (call(GetItemCount, id, true) or 0) + mail - (used and used[id] or 0))
+    return math.max(0, (call(GetItemCount, id, true) or 0) + mail - (used and used[id] or 0) - (taken[id] or 0))
   end
-  local buy, have = {}, {}
+  -- made[raw] = { { id = intermediate, n = how many to make, per = raw for each, have = how many of it you have } }:
+  -- every raw line says what it's for, so a step never shows "Runecloth x160" for a recipe that takes bolts without
+  -- saying so (user 2026-12-19: 8 Brightcloth Cloaks read as 20 Runecloth each; it's 4 bolts of 5)
+  local buy, have, made, viaRaw = {}, {}, {}, {}
   for id, qty in pairs(need) do
     local h = math.min(qty, owned(id))
-    if h > 0 then have[id] = h end
+    if h > 0 then have[id] = h; taken[id] = (taken[id] or 0) + h end
     qty = qty - h
     if qty > 0 then
       local _, how = PW.UnitPrice(id, market, prof, qty)
       if how == "make" then
         local from, n = PW.MAKES[prof][id][1], PW.MAKES[prof][id][2]
         buy[from] = (buy[from] or 0) + qty * n
+        viaRaw[from] = (viaRaw[from] or 0) + qty * n
+        made[from] = made[from] or {}
+        table.insert(made[from], { id = id, n = qty, per = n, have = h > 0 and h or nil })
       else
         buy[id] = (buy[id] or 0) + qty
       end
     end
   end
-  local list, total, listed = {}, 0, {}
+  local list, total, listed, inMade = {}, 0, {}, {}
+  for _, ms in pairs(made) do for _, m in ipairs(ms) do inMade[m.id] = true end end
   for id, qty in pairs(buy) do
-    if need[id] == nil then   -- raw material added by making intermediates: your own stock counts too
-      local h = math.min(qty, owned(id))
-      if h > 0 then have[id] = (have[id] or 0) + h; qty = qty - h end
+    -- the raw material for what you make: your own stock counts too (what the recipe itself takes came off above)
+    local madeHave = 0
+    if made[id] then
+      local h = math.min(viaRaw[id], owned(id))
+      if h > 0 then
+        have[id] = (have[id] or 0) + h; taken[id] = (taken[id] or 0) + h
+        madeHave, qty = h, qty - h
+      end
     end
+    local p, how = PW.UnitPrice(id, market, prof, math.max(qty, 1))
+    if how == "make" then p, how = ahPrice(id, market, math.max(qty, 1)), "AH" end
     if qty > 0 then
-      local p, how = PW.UnitPrice(id, market, prof, qty)
-      if how == "make" then p, how = ahPrice(id, market, qty), "AH" end
       local cost = p and p * qty or nil
       total = total + (cost or 0)
-      list[#list + 1] = { id = id, name = itemName(id), qty = qty, unit = p, cost = cost, how = how or "not on the AH", have = have[id] }
+      list[#list + 1] = { id = id, name = itemName(id), qty = qty, unit = p, cost = cost, how = how or "not on the AH", have = have[id],
+        made = made[id], madeBuy = made[id] and (viaRaw[id] - madeHave) or nil, madeHave = made[id] and madeHave or nil }
+      listed[id] = true
+    elseif made[id] then
+      list[#list + 1] = { id = id, name = itemName(id), qty = 0, unit = p, have = have[id], cost = 0, how = "you have them",
+        made = made[id], madeBuy = 0, madeHave = madeHave }
       listed[id] = true
     end
   end
   -- "you have them" only when none are left to buy: some to buy is one line, what you have in its tooltip (user
-  -- 2026-12-08: Bottle of Dalaran Noir x20 and "covered" both shown, some of them in the mailbox)
+  -- 2026-12-08: Bottle of Dalaran Noir x20 and "covered" both shown, some of them in the mailbox). An intermediate
+  -- you're making more of: what you have of it is on its made line instead.
   for id, h in pairs(have) do
-    if not listed[id] then list[#list + 1] = { id = id, name = itemName(id), qty = 0, have = h, cost = 0, how = "you have them" } end
+    if not listed[id] and not inMade[id] then list[#list + 1] = { id = id, name = itemName(id), qty = 0, have = h, cost = 0, how = "you have them" } end
   end
   if used then for id, h in pairs(have) do used[id] = (used[id] or 0) + h end end
   table.sort(list, function(a, b) return (a.cost or 0) > (b.cost or 0) end)
   return list, total
+end
+
+-- a step's shopping lines as rows in the recipe's own terms: what you make (Bolt of Runecloth x32, costing the cloth
+-- it takes) on its own row, from = the raw material, how many and what it costs; the raw material's own row only for
+-- what the recipe takes of it directly. Every list shown to a player goes through here, never RouteShopping's raw
+-- lines, so a material is never shown without what it's for (user 2026-12-19).
+function PW.ShoppingRows(items)
+  local rows = {}
+  for _, it in ipairs(items or {}) do
+    if it.made then
+      local viaRaw = 0
+      for _, m in ipairs(it.made) do viaRaw = viaRaw + m.n * m.per end
+      for _, m in ipairs(it.made) do
+        local share = viaRaw > 0 and m.n * m.per / viaRaw or 0
+        local rawBuy = (it.madeBuy or 0) * share
+        local cost
+        if it.unit then cost = it.unit * rawBuy elseif rawBuy <= 0 then cost = 0 end
+        rows[#rows + 1] = { id = m.id, qty = m.n, have = m.have, cost = cost,
+          from = { id = it.id, qty = m.n * m.per, buy = rawBuy, have = (it.madeHave or 0) * share, unit = it.unit, how = it.how } }
+      end
+      local directBuy = it.qty - (it.madeBuy or 0)
+      local directHave = (it.have or 0) - (it.madeHave or 0)
+      if directBuy > 0.0001 or directHave > 0 then
+        rows[#rows + 1] = { id = it.id, qty = math.max(0, directBuy), have = directHave > 0 and directHave or nil,
+          cost = it.unit and it.unit * math.max(0, directBuy) or nil, unit = it.unit, how = it.how }
+      end
+    else
+      rows[#rows + 1] = { id = it.id, qty = it.qty, have = it.have, cost = it.cost, unit = it.unit, how = it.how }
+    end
+  end
+  return rows
 end
 
 -- what one craft's materials cost to buy now, less what you have (bags, bank, mailbox) (user 2026-12-07: "the material
